@@ -1,0 +1,425 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import Network
+
+var checks = 0
+func expect(_ condition: @autoclosure () -> Bool, _ title: String) {
+    guard condition() else {
+        print("FAIL", title)
+        exit(1)
+    }
+    checks += 1
+}
+func wait(_ seconds: Double = 4, until condition: () -> Bool) -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while !condition() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    return condition()
+}
+expect(Shortcuts.choices.count == 26 && Shortcuts.letters[45] == "N", "letter keys")
+expect(Shortcuts.standard.map { Shortcuts.letters[$0] } == Array("KTAS"), "shortcut defaults")
+expect(Shortcuts([0, 0, 1, 2]).codes == Shortcuts.standard, "no duplicate shortcuts")
+let key = PairKey()
+expect(PairKey(key.code.lowercased())?.bytes == key.bytes, "pair key")
+expect(PairKey("not a code") == nil && PairKey(String(repeating: "0", count: 31)) == nil, "malformed code")
+var mini = Routing(mini: true)
+var air = Routing(mini: false)
+func apply(_ p: Packet, _ dest: inout Routing) {
+    if case .focus(let target, let seq) = p { dest.focus(target, seq) }
+}
+expect(!mini.keyboardAway && !air.keyboardAway, "local before first click")
+let first = mini.click()
+apply(first, &air)
+expect(air.keyboardAway && !air.pointerAway && !mini.keyboardAway, "mini click redirects Air keyboard only")
+expect(air.key(55, down: true), "remote command")
+apply(air.click(), &mini)
+expect(air.key(8, down: true) && air.key(8, down: false) && air.key(55, down: false), "chord pinned")
+expect(!air.keyboardAway && mini.keyboardAway, "Air click redirects mini keyboard")
+apply(first, &air)
+expect(!air.keyboardAway, "stale click ignored")
+mini.point(true)
+apply(mini.click(), &air)
+expect(!air.keyboardAway && mini.keyboardAway, "crossed mini mouse selects Air")
+air.set(.keyboard)
+apply(air.click(), &mini)
+expect(air.keyboardAway && !air.pointerAway, "fixed keyboard")
+air.set(.both)
+expect(air.pointerAway && air.keyboardAway, "both")
+air.set(.local)
+expect(!air.canCross && !air.pointerAway && !air.keyboardAway, "local")
+air.set(.follow)
+mini.point(false)
+let one = mini.click()
+let two = air.click()
+apply(one, &air)
+apply(two, &mini)
+expect(air.targetMini == mini.targetMini, "concurrent click convergence")
+let a = Link()
+let b = Link()
+var receivedA = [Packet]()
+var receivedB = [Packet]()
+var failures = 0
+var rtt = false
+a.received = { receivedA.append($0) }
+b.received = { receivedB.append($0) }
+a.latency = { _ in rtt = true }
+a.status = { print("server", $0) }
+b.status = {
+    print("client", $0)
+    if $0.contains("失败") { failures += 1 }
+}
+a.start(key, server: true, host: "")
+b.start(PairKey(), server: false, host: "127.0.0.1")
+expect(wait { failures > 0 } && !a.online && !b.online, "wrong PSK rejected")
+b.stop()
+b.start(key, server: false, host: "127.0.0.1")
+expect(wait { a.online && b.online }, "TLS over IPv4")
+let packets: [Packet] = [
+    .focus(true, 3), .key(55, true, true, false, 1_048_584), .key(8, true, false, false, 1_048_584),
+    .key(8, false, false, false, 1_048_584), .key(55, false, true, false, 0), .enter(1, 0.5), .move(4, 3, 0),
+    .button(0, true, 2, 0), .button(0, false, 2, 0), .scroll([1, 2, 3, 4, 5, 6, 1, 0, 0], 0), .leave(0.55),
+    .stopPointer,
+]
+for p in packets {
+    a.send(p)
+    b.send(p)
+}
+expect(wait { receivedA == packets && receivedB == packets }, "ordered duplex transport")
+expect(wait { rtt }, "heartbeat")
+a.stop()
+expect(wait { !b.online }, "disconnect")
+expect(!b.send(.move(1, 2, 0)), "offline input dropped")
+a.start(key, server: true, host: "")
+expect(wait(9) { a.online && b.online }, "automatic reconnect")
+expect(receivedA == packets && receivedB == packets, "no replay")
+b.stop()
+expect(wait { !a.online }, "reverse disconnect")
+b.start(key, server: false, host: "")
+expect(wait(10) { a.online && b.online }, "Bonjour service resolution")
+let im = Input(a)
+let ia = Input(b)
+im.prepare(mini: true)
+ia.prepare(mini: false)
+a.received = { im.receive($0) }
+b.received = { ia.receive($0) }
+let click = CGEvent(
+    mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: 300, y: 200),
+    mouseButton: .left)!
+let press = CGEvent(keyboardEventSource: nil, virtualKey: 12, keyDown: true)!
+let release = CGEvent(keyboardEventSource: nil, virtualKey: 12, keyDown: false)!
+press.flags = []
+release.flags = []
+expect(!im.simulate(click), "mini local mouse passes through")
+expect(wait { ia.route.keyboardAway }, "Air selects mini without moving trackpad")
+expect(ia.simulate(press) && ia.simulate(release), "Air keys consumed locally")
+expect(wait { im.recorded.count == 2 }, "mini receives both events")
+expect(
+    im.recorded[0].type == .keyDown && im.recorded[1].type == .keyUp
+        && im.recorded[0].getIntegerValueField(.keyboardEventKeycode) == 12, "key code and order")
+expect(!im.simulate(im.recorded[0]), "no synthetic echo")
+expect(!ia.simulate(click) && wait { im.route.keyboardAway }, "Air local click selects mini keyboard")
+expect(
+    im.simulate(press) && im.simulate(release) && wait { ia.recorded.count == 2 }, "mini keyboard sends back to Air"
+)
+let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 12, wheel2: -5, wheel3: 0)!
+expect(!im.simulate(scroll) && im.route.keyboardAway, "scroll stays local and does not change focus")
+im.togglePointer()
+expect(im.route.pointerAway, "manual transfer")
+expect(im.simulate(scroll) && wait { ia.recorded.count == 3 }, "scroll forwards")
+expect(ia.recorded.last?.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == -5, "horizontal scroll")
+expect(im.simulate(click) && wait { ia.recorded.count == 4 }, "mouse down")
+let drag = CGEvent(
+    mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: .zero, mouseButton: .left)!
+drag.setIntegerValueField(.mouseEventDeltaX, value: 10)
+expect(im.simulate(drag) && wait { ia.recorded.last?.type == .leftMouseDragged }, "drag")
+expect(im.simulate(press) && wait { ia.recorded.last?.type == .keyDown }, "held key")
+ia.stop()
+expect(ia.recorded.suffix(2).map(\.type) == [.keyUp, .leftMouseUp], "disconnect releases keys and mouse")
+let toggle = CGEvent(keyboardEventSource: nil, virtualKey: 17, keyDown: true)!
+toggle.flags = [.maskControl, .maskAlternate]
+expect(im.simulate(toggle) && !im.route.pointerAway, "shortcut returns pointer")
+let home = CGRect(x: 0, y: 0, width: 2048, height: 1152)
+let remote = CGRect(x: -1710, y: -40, width: 1710, height: 1112)
+for left in [false, true] {
+    for y in [0.0, 0.01, 0.25, 0.5, 0.73, 0.99, 1] {
+        let dest = Crossing.landing(left: left, fraction: y, in: remote)
+        expect(
+            remote.contains(dest) && abs(Crossing.fraction(dest.y, in: remote) - y) < 0.000001,
+            "preserve exit height")
+        let back = Crossing.landing(left: !left, fraction: Crossing.fraction(dest.y, in: remote), in: home)
+        expect(abs(back.y - y * (home.height - 1)) < 0.001, "round-trip height without drift")
+    }
+}
+func motion(_ x: CGFloat, _ dx: Int, _ dy: Int = 0) -> CGEvent {
+    let e = CGEvent(
+        mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: 321),
+        mouseButton: .left)!
+    e.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx))
+    e.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy))
+    return e
+}
+let sourceMac = Input(a)
+let otherMac = Input(b)
+sourceMac.prepare(mini: true)
+otherMac.prepare(mini: false)
+a.received = sourceMac.receive
+b.received = otherMac.receive
+sourceMac.right = false
+otherMac.right = true
+sourceMac.testScreens([home, remote])
+otherMac.testScreens([remote])
+expect(!sourceMac.simulate(motion(0, -20)), "internal display edge stays local")
+sourceMac.testScreens([home])
+sourceMac.choose(.local)
+expect(!sourceMac.simulate(motion(0, -12)), "explicit local lock")
+sourceMac.choose(.follow)
+sourceMac.edges = false
+expect(!sourceMac.simulate(motion(0, -12)), "disabled crossing")
+sourceMac.edges = true
+expect(!sourceMac.simulate(motion(0, 1)) && !sourceMac.simulate(motion(0, 0)), "inward and vertical motion")
+expect(!sourceMac.simulate(motion(3, -50)), "inset does not bounce")
+expect(sourceMac.simulate(motion(0.25, -1)) && sourceMac.route.pointerAway, "one slow outward move")
+let arrival = Crossing.landing(left: false, fraction: Crossing.fraction(321, in: home), in: remote)
+expect(wait { otherMac.testPosition == arrival }, "first arrival at matching height")
+expect(
+    sourceMac.simulate(motion(0, -12, 40)) && wait { otherMac.testPosition?.x == arrival.x - 12 }, "remote movement"
+)
+expect(sourceMac.simulate(motion(0, 40)), "one coalesced reverse swipe")
+expect(wait { !sourceMac.route.pointerAway && otherMac.testPosition == nil }, "return finishes on both sides")
+expect(
+    sourceMac.testPosition
+        == Crossing.landing(left: true, fraction: Crossing.fraction(arrival.y + 40, in: remote), in: home),
+    "return height")
+expect(sourceMac.simulate(motion(0, -42)) && wait { otherMac.testPosition == arrival }, "fast second crossing")
+expect(otherMac.simulate(motion(0, 1)), "reverse using destination hardware at exclusive maxX")
+expect(
+    wait { !sourceMac.route.pointerAway && otherMac.route.pointerAway && otherMac.testPosition == nil },
+    "one active controller after takeover")
+expect(otherMac.simulate(motion(0, 15)) && wait { sourceMac.testPosition?.x == 18 }, "new controller moves pointer")
+expect(
+    otherMac.simulate(motion(0, -30)) && wait { !otherMac.route.pointerAway && sourceMac.testPosition == nil },
+    "takeover returns")
+sourceMac.togglePointer()
+expect(wait { a.confirmed }, "manual transfer received before local motion")
+expect(otherMac.simulate(motion(-5, -1)) == false, "local motion after manual transfer")
+expect(
+    sourceMac.simulate(motion(0, 4096)) && wait { !sourceMac.route.pointerAway }, "edge return after manual switch")
+expect(wait { a.confirmed && b.confirmed }, "transfer messages drained")
+sourceMac.stop()
+otherMac.stop()
+expect(!sourceMac.route.pointerAway && !otherMac.route.pointerAway, "disconnect reclaims devices")
+var paused = false
+im.emergency = { paused = true }
+let esc = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true)!
+esc.flags = [.maskControl, .maskAlternate]
+expect(im.simulate(esc) && paused, "emergency key intercepted")
+// Recovery calls use the same callback path as an expired live connection.
+let sender = Input(b)
+let receiver = Input(a)
+sender.prepare(mini: false)
+receiver.prepare(mini: true)
+a.received = receiver.receive
+b.received = sender.receive
+sender.choose(.both)
+expect(sender.simulate(press) && sender.simulate(click), "press and drag before lost release")
+expect(wait { receiver.recorded.count == 2 }, "initial remote state")
+sender.reconcile(keyDown: { _ in false }, buttonDown: { _ in false }, flags: 0)
+expect(sender.route.held == [12], "single miss cannot release held chord")
+sender.reconcile(keyDown: { _ in true }, buttonDown: { _ in true }, flags: 0)
+sender.reconcile(keyDown: { _ in false }, buttonDown: { _ in false }, flags: 0)
+expect(sender.route.held == [12], "physical press reset loss timer")
+sender.reconcile(keyDown: { _ in false }, buttonDown: { _ in false }, flags: 0)
+expect(
+    wait { receiver.recorded.count == 4 } && receiver.recorded.suffix(2).map(\.type) == [.keyUp, .leftMouseUp],
+    "lost key and mouse release repaired")
+expect(sender.route.held.isEmpty, "focus no longer pinned")
+receiver.simulateReturn()
+receiver.receive(.move(40, 0, 0))
+receiver.receive(.button(0, true, 1, 0))
+receiver.receive(.scroll([1, 0, 1, 0, 1, 0, 1, 0, 0], 0))
+receiver.receive(.magnify(0.1, 2))
+receiver.receive(.swipe(.left))
+expect(receiver.recorded.count == 4, "suppress stale pointer operations during edge return")
+receiver.receive(.stopPointer)
+receiver.receive(.enter(0, 0.5))
+receiver.receive(.move(1, 0, 0))
+expect(receiver.recorded.last?.type == .mouseMoved, "fresh pointer session works")
+let beforeTimeout = receiver.recorded.count
+b.simulateExpiredHeartbeat()
+expect(sender.simulate(press), "expired remote key must not reach local app")
+expect(wait { !a.online && !b.online }, "expired link reset")
+expect(wait { a.online && b.online }, "restore after expired link")
+expect(beforeTimeout == receiver.recorded.count, "do not replay expired key")
+b.simulateQueueFull()
+expect(sender.simulate(press), "congested key does not fall through")
+expect(wait { !a.online && !b.online }, "congested link resets")
+expect(wait { a.online && b.online }, "reconnect after congestion")
+sender.simulateTapTimeout()
+expect(wait { !a.online && !b.online }, "tap timeout resets transport")
+expect(wait { a.online && b.online }, "tap timeout automatically recovers")
+for _ in 0..<3 {
+    a.stop()
+    expect(wait { !b.online }, "repeat disconnect")
+    a.start(key, server: true, host: "")
+    expect(wait { a.online && b.online }, "repeat reconnect")
+}
+
+a.stop()
+b.stop()
+var contacts = Contacts()
+func fingers(_ x: Double, _ y: Double) -> [CGPoint] { [-0.08, 0, 0.08].map { CGPoint(x: x + $0, y: y) } }
+for (x, y, direction) in [(0.25, 0.5, Swipe.left), (0.75, 0.5, .right), (0.5, 0.75, .up), (0.5, 0.25, .down)] {
+    expect(contacts.process(fingers(0.5, 0.5), time: 1, stepZoom: false) == nil, "swipe begins")
+    expect(
+        contacts.process(fingers(x, y), time: 1.03, stepZoom: false) == .swipe(direction),
+        "three finger \(direction)")
+    expect(contacts.process(fingers(x, y), time: 1.05, stepZoom: false) == nil, "one step only")
+    _ = contacts.process([], time: 1.08, stepZoom: false)
+}
+_ = contacts.process([.zero, CGPoint(x: 0.2, y: 0)], time: 2, stepZoom: true)
+expect(contacts.process([.zero, CGPoint(x: 0.3, y: 0)], time: 2.02, stepZoom: true) == .zoomStep(true), "spread")
+expect(contacts.process([.zero, CGPoint(x: 0.1, y: 0)], time: 2.04, stepZoom: true) == .zoomStep(false), "pinch")
+var quick = PathTiming()
+var slow = PathTiming()
+for n in 1...5 {
+    let probe = UInt64(n)
+    quick.sent(probe)
+    slow.sent(probe)
+    _ = quick.pong(probe, at: probe + 9_000_000)
+    _ = slow.pong(probe, at: probe + 60_000_000)
+}
+expect(slow.prefer(quick, at: 100, dwell: 2, unconfirmed: 0), "prefer faster recovered path")
+expect(!slow.prefer(quick, at: 100, dwell: 1, unconfirmed: 0), "minimum dwell")
+expect(!quick.prefer(slow, at: 100, dwell: 5, unconfirmed: 0), "stable path")
+expect(quick.rescueDelay(backup: slow, at: 100, bluetooth: false) == 0.045, "early LAN stall rescue")
+expect(quick.rescueDelay(backup: PathTiming(), at: 100, bluetooth: false).isInfinite, "skip unmeasured backup")
+quick.sent(101)
+expect(quick.prefer(slow, at: 380_000_101, dwell: 2, unconfirmed: 0), "silent primary")
+expect(quick.prefer(slow, at: 110, dwell: 2, unconfirmed: 0.15), "missing delivery ACK")
+expect(quick.pong(102, at: 105) == nil, "ignore unexpected pong")
+var i1: InputStream?
+var i2: InputStream?
+var o1: OutputStream?
+var o2: OutputStream?
+Stream.getBoundStreams(withBufferSize: 256, inputStream: &i1, outputStream: &o2)
+Stream.getBoundStreams(withBufferSize: 256, inputStream: &i2, outputStream: &o1)
+let left = StreamBridge(input: i1!, output: o1!)
+let right = StreamBridge(input: i2!, output: o2!)
+left.accepted = a.attachRadio
+right.accepted = b.attachRadio
+left.failed = { print("left stream closed") }
+right.failed = { print("right stream closed") }
+RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+a.start(key, server: true, host: "")
+b.start(key, server: false, host: "unavailable-macbridge.local")
+try left.start(key, server: true)
+try right.start(key, server: false)
+expect(
+    wait(5) { a.online && b.online && a.viaBluetooth && b.viaBluetooth },
+    "TLS on paired fragmented L2CAP substitute streams")
+let source = Input(b)
+let dest = Input(a)
+source.prepare(mini: false)
+dest.prepare(mini: true)
+a.received = dest.receive
+b.received = source.receive
+let begin = Gestures.magnify(0, 1, at: .zero)!
+expect(!source.simulate(begin), "local pinch stays local")
+source.togglePointer()
+expect(source.simulate(begin), "pinch starts")
+for _ in 0..<60 { expect(source.simulate(Gestures.magnify(0.02, 2, at: .zero)!), "magnify") }
+expect(source.simulate(Gestures.magnify(0, 4, at: .zero)!), "pinch ends")
+expect(wait { dest.recorded.count == 62 }, "continuous pinch via small buffers")
+let ns = NSEvent(cgEvent: dest.recorded[1])!
+expect(ns.type == .magnify && ns.phase == .changed && abs(ns.magnification - 0.02) < 0.00001, "AppKit native zoom")
+expect(NSEvent(cgEvent: dest.recorded.last!)?.phase == .ended, "AppKit end")
+a.send(.swipe(.left))
+expect(wait { source.recorded.count == 4 }, "reverse swipe")
+expect(
+    source.recorded[1].flags.contains(.maskControl)
+        && source.recorded[1].getIntegerValueField(.keyboardEventKeycode) == 124, "swipe left selects next Space")
+a.send(.zoomStep(false))
+expect(wait { source.recorded.count == 8 } && source.recorded[5].flags.contains(.maskCommand), "zoom compatibility")
+expect(wait { b.confirmed }, "gesture traffic acknowledged")
+var motion = [Packet]()
+a.received = { motion.append($0) }
+b.send(.move(3, 1, 0))
+b.send(.move(2, 2, 0))
+b.send(.move(2, 2, 0))
+b.send(.button(0, true, 1, 0))
+expect(
+    wait { motion == [.move(3, 1, 0), .move(4, 4, 0), .button(0, true, 1, 0)] },
+    "Bluetooth coalescing preserves click order")
+expect(wait { b.confirmed }, "motion barrier acknowledged")
+motion.removeAll()
+for _ in 0..<5 { b.send(.releaseKeys) }
+for _ in 0..<100 { b.send(.move(1, -1, 0)) }
+expect(
+    wait { motion == Array(repeating: .releaseKeys, count: 5) + [.move(100, -100, 0)] },
+    "ACK resumes coalesced motion")
+expect(wait { b.confirmed }, "pending displacement acknowledged")
+motion.removeAll()
+for _ in 0..<5 { b.send(.releaseKeys) }
+b.send(.move(5, -1, 0))
+b.send(.key(12, false, false, false, 0))
+expect(
+    wait {
+        motion == Array(repeating: .releaseKeys, count: 5) + [.move(5, -1, 0), .key(12, false, false, false, 0)]
+    }, "key bypasses throttle in order")
+left.stop()
+expect(wait { !a.online && !b.online }, "stream closed")
+right.stop()
+a.stop()
+b.stop()
+// Join a second authenticated stream while the first carries ordered events.
+Stream.getBoundStreams(withBufferSize: 512, inputStream: &i1, outputStream: &o2)
+Stream.getBoundStreams(withBufferSize: 512, inputStream: &i2, outputStream: &o1)
+let dualLeft = StreamBridge(input: i1!, output: o1!)
+let dualRight = StreamBridge(input: i2!, output: o2!)
+dualLeft.accepted = a.attachRadio
+dualRight.accepted = b.attachRadio
+var transitions = [Bool]()
+a.changed = { transitions.append($0) }
+b.changed = { transitions.append($0) }
+receivedA = []
+receivedB = []
+a.received = { receivedA.append($0) }
+b.received = { receivedB.append($0) }
+a.start(key, server: true, host: "")
+b.start(key, server: false, host: "127.0.0.1")
+expect(wait { a.online && b.online }, "LAN initial path")
+try dualLeft.start(key, server: true)
+try dualRight.start(key, server: false)
+expect(wait { a.dual && b.dual }, "two TLS connections share a session")
+for (i, p) in packets.enumerated() {
+    a.send(p)
+    b.send(p)
+    if i == 2 || i == 7 {
+        a.useRadio(true)
+        b.useRadio(false)
+    }
+    if i == 4 || i == 9 {
+        a.useRadio(false)
+        b.useRadio(true)
+    }
+}
+expect(wait { a.confirmed && b.confirmed }, "acks cover both paths")
+RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+expect(receivedA == packets && receivedB == packets, "no duplicates on asymmetric handoff")
+a.useRadio(false)
+a.blackholeLAN(for: 0.8)
+a.send(.key(44, true, false, false, 0))
+a.cutLAN(1)
+a.send(.key(44, false, false, false, 0))
+expect(wait { b.viaBluetooth && a.confirmed }, "standby acknowledges lost key and release")
+expect(
+    receivedB == packets + [.key(44, true, false, false, 0), .key(44, false, false, false, 0)],
+    "recover a missing press once before key-up")
+expect(wait { a.dual && b.dual }, "rejoin LAN without losing session")
+dualLeft.stop()
+expect(wait { !a.dual && !b.dual && a.online && b.online }, "BLE disconnect leaves LAN active")
+expect(transitions == [true, true], "no tap restart during path changes")
+dualRight.stop()
+a.stop()
+b.stop()
+print("PASS", checks, "checks")

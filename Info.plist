@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>MacBridge</string>
+<key>CFBundleDisplayName</key><string>MacBridge</string>
+<key>CFBundleIdentifier</key><string>local.MacBridge.Desktop</string>
+<key>CFBundleExecutable</key><string>MacBridge</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>MacBridge.icns</string>
+<key>CFBundleShortVersionString</key><string>0.5.0</string>
+<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>通过局域网或 Wi-Fi 直连查找并连接已配对的另一台 Mac，双向共享键盘和指针。</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>通过蓝牙与配对的 Mac 保持加密连接，自动选择延迟较低的通道传输键鼠和手势事件。</string>
+<key>NSBonjourServices</key><array><string>_macbridge._tcp</string></array>
+<key>NSInputMonitoringUsageDescription</key><string>识别键鼠事件，仅在双方开启共享并连接后转发到已配对的 Mac。</string>
+<key>NSAccessibilityUsageDescription</key><string>将对端发送的按键、点击和滚动传递到本机。</string>
+</dict></plist>

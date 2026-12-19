@@ -1,0 +1,81 @@
+import Foundation
+
+enum Mode: String, CaseIterable, Identifiable {
+    case follow = "智能跟随"
+    case local = "仅本机"
+    case keyboard = "仅共享键盘"
+    case both = "键盘和指针"
+    case pointer = "仅共享指针"
+    var id: Self { self }
+}
+
+// Every physical click names the destination Mac, independent of which
+// machine supplied the pointer. The mini wins ties between concurrent clicks.
+struct Routing {
+    let mini: Bool
+    private(set) var mode = Mode.follow
+    private(set) var pointerAway = false
+    private(set) var targetMini: Bool?
+    private var stamp: UInt64 = 0
+    private(set) var held = Set<UInt16>()
+    private var chordAway = false
+
+    var keyboardAway: Bool {
+        if !held.isEmpty { return chordAway }
+        switch mode {
+        case .follow: return targetMini.map { $0 != mini } ?? false
+        case .keyboard, .both: return true
+        case .local, .pointer: return false
+        }
+    }
+    var canCross: Bool { mode != .local }
+    mutating func set(_ value: Mode) {
+        mode = value
+        if value != .follow { pointerAway = value == .both || value == .pointer }
+    }
+    mutating func point(_ away: Bool) {
+        pointerAway = away
+        if mode != .follow {
+            let keys = mode == .both || mode == .keyboard
+            mode = keys ? (away ? .both : .keyboard) : (away ? .pointer : .local)
+        }
+    }
+    mutating func key(_ code: UInt16, down: Bool) -> Bool {
+        let away = keyboardAway
+        if down {
+            chordAway = away
+            held.insert(code)
+        } else {
+            guard held.remove(code) != nil else { return false }
+        }
+        return away
+    }
+    mutating func click() -> Packet {
+        stamp = ((stamp >> 1) + 1) * 2 + (mini ? 1 : 0)
+        let destination = mini != pointerAway
+        targetMini = destination
+        return .focus(destination, stamp)
+    }
+    mutating func focus(_ destination: Bool, _ seq: UInt64) {
+        guard seq > stamp, seq < UInt64.max / 2 else { return }
+        targetMini = destination
+        stamp = seq
+    }
+}
+
+struct Shortcuts {
+    static let labels = ["切换键盘目标", "切换指针目标", "全部切到对端或收回本机", "智能跟随与仅本机之间切换"]
+    static let letters = Array("ASDFHGZXCV BQWERYT             OU IP LJ K    NM")
+    static let standard = [40, 17, 0, 1]
+    var codes = standard
+    init(_ custom: [Int]? = nil) {
+        if let custom, custom.count == Self.standard.count, Set(custom).count == custom.count,
+            custom.allSatisfy({ Self.letters.indices.contains($0) && Self.letters[$0].isLetter })
+        {
+            codes = custom
+        }
+    }
+    static var choices: [Int] {
+        letters.indices.filter { letters[$0].isLetter }.sorted { letters[$0] < letters[$1] }
+    }
+}
