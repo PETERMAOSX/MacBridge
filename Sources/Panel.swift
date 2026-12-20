@@ -261,8 +261,27 @@ struct Panel: View {
                 Text("右侧").tag(true)
             }.pickerStyle(.segmented).disabled(!model.edges)
             Text(
-                "两台 Mac 请选择相反方向。「仅本机」下暂停跨屏。按 ⌃⌥\(String(Shortcuts.letters[model.shortcuts.codes[1]])) 收回。"
+                "两台 Mac 请选择相反方向。「仅本机」下暂停跨屏。"
+                    + (Shortcuts.name(model.shortcuts.codes[1]).map { "按 \($0) 收回指针。" } ?? "点上方设备下的图标可收回指针。")
             ).foregroundStyle(.secondary)
+        }
+        Section {
+            Toggle("穿屏时显示方向提示", isOn: $model.crossHints)
+            Picker("不在控制中的光标", selection: $model.cursorStyle) {
+                ForEach(CursorStyle.allCases) { Text($0.title).tag($0) }
+            }.pickerStyle(.segmented)
+        } header: {
+            Text("穿屏体验")
+        } footer: {
+            Text(cursorNote)
+        }
+    }
+
+    private var cursorNote: String {
+        switch model.cursorStyle {
+        case .hide: return "指针去了另一台 Mac 后，本机光标原地隐藏，回来时在交接处重新出现。"
+        case .dim: return "本机光标原地变为半透明并带角标，表示控制在另一台 Mac 上。"
+        case .keep: return "本机光标保持可见，但会停在原处，不再随鼠标移动。"
         }
     }
 
@@ -274,18 +293,27 @@ struct Panel: View {
             LabeledContent("状态", value: model.gestureInfo)
             Text("将触控板指针送到另一台 Mac 后，手势才会跟过去。只切换键盘时仍在本机生效。").foregroundStyle(.secondary)
         }
-        Section("三指轻扫") {
-            LabeledContent("左右滑动", value: "切换桌面")
-            LabeledContent("上下滑动", value: "调度中心 / 应用窗口")
-            Toggle("反转左右方向", isOn: $model.reversed)
-            Text("对端需启用调度中心的 Control + 方向键快捷键。若两边同时切换，请将本机系统轻扫改成四指。").foregroundStyle(.secondary)
-        }.disabled(!model.gestures)
-        Section("双指捏合") {
+        Section {
+            ForEach(Array(model.input.gestureMap.summary.enumerated()), id: \.offset) { _, row in
+                LabeledContent(row.0, value: row.1)
+            }
+            Toggle("反转左右切换方向", isOn: $model.reversed)
+        } header: {
+            Text("系统手势 · 跟随本机触控板设置")
+        } footer: {
+            Text("按这台 Mac「系统设置 › 触控板」里的设置识别，在另一台 Mac 上执行同样的操作。修改系统设置后，下一次把指针送过去时生效。")
+        }
+        .disabled(!model.gestures)
+        .onAppear {
+            model.input.gestureMap = GestureMap.current()
+            model.objectWillChange.send()
+        }
+        Section("双指捏合与旋转") {
             Picker("缩放方式", selection: $model.stepZoom) {
                 Text("原生连续").tag(false)
                 Text("分级缩放").tag(true)
             }.pickerStyle(.segmented)
-            Text("原生模式在对端指针处缩放。应用不响应时，可改用分级模式向前台应用发送 ⌘+ 或 ⌘−。").foregroundStyle(.secondary)
+            Text("原生模式在对端指针处缩放和旋转。应用不响应时，可改用分级模式向前台应用发送 ⌘+ 或 ⌘−。").foregroundStyle(.secondary)
         }.disabled(!model.gestures)
     }
 
@@ -295,6 +323,8 @@ struct Panel: View {
         Section("本机键盘 · 按美式键位设置") {
             ForEach(Shortcuts.labels.indices, id: \.self) { index in
                 Picker(Shortcuts.labels[index], selection: $model.shortcuts.codes[index]) {
+                    Text("无").tag(Shortcuts.none)
+                    Divider()
                     ForEach(Shortcuts.choices, id: \.self) { key in
                         Text("⌃⌥" + String(Shortcuts.letters[key])).tag(key)
                             .disabled(key != model.shortcuts.codes[index] && model.shortcuts.codes.contains(key))
@@ -304,7 +334,8 @@ struct Panel: View {
             LabeledContent("暂停连接并收回本机控制", value: "⌃⌥Esc")
         }
         Section {
-            Button("恢复默认快捷键") { model.shortcuts = Shortcuts() }
+            Button("全部设为无") { model.shortcuts = Shortcuts() }
+            Button("使用建议组合（⌃⌥K / T / A / S）") { model.shortcuts = Shortcuts(Shortcuts.suggested) }
             Text("⌃ 表示 Control，⌥ 表示 Option。组合键在松开后切换目标。")
             Text("如果同时开启了 Apple 通用控制，建议在「显示器」的高级设置中关闭指针跨设备移动，保留接力和通用剪贴板。")
         }

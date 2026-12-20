@@ -51,6 +51,9 @@ struct PairKey {
 
 enum Packet: Codable, Equatable {
     case swipe(Swipe)
+    case gesture(GestureAction)
+    case rotate(Double, Int64)
+    case media(Int, Bool, Bool)
     case zoomStep(Bool)
     case magnify(Double, Int64)
     case focus(Bool, UInt64)
@@ -554,7 +557,7 @@ final class Link {
                     return
                 }
                 self.read(c, path)
-                self.control(.hello(3, self.session), path)
+                self.control(.hello(4, self.session), path)
             case .waiting(.tls): self.disconnect(path, "验证失败，请核对两端配对码")
             case .waiting(.posix(.ECONNREFUSED)): self.disconnect(path, "对端暂未启动，正在重试")
             case .waiting(let e):
@@ -685,7 +688,7 @@ final class Link {
     private func handle(_ frame: Frame, _ path: Lane) {
         if !path.online {
             switch frame {
-            case .hello(3, let peer) where path.peer == nil && (active == nil || active?.peer == peer):
+            case .hello(4, let peer) where path.peer == nil && (active == nil || active?.peer == peer):
                 path.peer = peer
                 control(.confirm(peer), path)
             case .confirm(session) where path.peer != nil:

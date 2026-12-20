@@ -66,14 +66,22 @@ struct Routing {
 struct Shortcuts {
     static let labels = ["切换键盘目标", "切换指针目标", "全部切到对端或收回本机", "智能跟随与仅本机之间切换"]
     static let letters = Array("ASDFHGZXCV BQWERYT             OU IP LJ K    NM")
-    static let standard = [40, 17, 0, 1]
+    // -1 means no shortcut. Only ⌃⌥Esc is always on.
+    static let none = -1
+    static let suggested = [40, 17, 0, 1]
+    static let standard = [none, none, none, none]
     var codes = standard
     init(_ custom: [Int]? = nil) {
-        if let custom, custom.count == Self.standard.count, Set(custom).count == custom.count,
-            custom.allSatisfy({ Self.letters.indices.contains($0) && Self.letters[$0].isLetter })
+        guard let custom, custom.count == Self.standard.count else { return }
+        let set = custom.filter { $0 != Self.none }
+        if Set(set).count == set.count,
+            set.allSatisfy({ Self.letters.indices.contains($0) && Self.letters[$0].isLetter })
         {
             codes = custom
         }
+    }
+    static func name(_ code: Int) -> String? {
+        letters.indices.contains(code) && letters[code].isLetter ? "⌃⌥" + String(letters[code]) : nil
     }
     static var choices: [Int] {
         letters.indices.filter { letters[$0].isLetter }.sorted { letters[$0] < letters[$1] }

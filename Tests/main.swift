@@ -17,8 +17,10 @@ func wait(_ seconds: Double = 4, until condition: () -> Bool) -> Bool {
     return condition()
 }
 expect(Shortcuts.choices.count == 26 && Shortcuts.letters[45] == "N", "letter keys")
-expect(Shortcuts.standard.map { Shortcuts.letters[$0] } == Array("KTAS"), "shortcut defaults")
+expect(Shortcuts.suggested.map { Shortcuts.letters[$0] } == Array("KTAS"), "suggested shortcuts")
+expect(Shortcuts().codes.allSatisfy { $0 == Shortcuts.none }, "no shortcuts by default")
 expect(Shortcuts([0, 0, 1, 2]).codes == Shortcuts.standard, "no duplicate shortcuts")
+expect(Shortcuts([-1, 17, -1, -1]).codes == [-1, 17, -1, -1], "partly unset shortcuts")
 let key = PairKey()
 expect(PairKey(key.code.lowercased())?.bytes == key.bytes, "pair key")
 expect(PairKey("not a code") == nil && PairKey(String(repeating: "0", count: 31)) == nil, "malformed code")
@@ -137,6 +139,8 @@ ia.stop()
 expect(ia.recorded.suffix(2).map(\.type) == [.keyUp, .leftMouseUp], "disconnect releases keys and mouse")
 let toggle = CGEvent(keyboardEventSource: nil, virtualKey: 17, keyDown: true)!
 toggle.flags = [.maskControl, .maskAlternate]
+expect(im.simulate(toggle) && im.route.pointerAway, "unset shortcut is ordinary typing")
+im.shortcuts = Shortcuts(Shortcuts.suggested)
 expect(im.simulate(toggle) && !im.route.pointerAway, "shortcut returns pointer")
 let home = CGRect(x: 0, y: 0, width: 2048, height: 1152)
 let remote = CGRect(x: -1710, y: -40, width: 1710, height: 1112)
@@ -178,18 +182,23 @@ expect(!sourceMac.simulate(motion(0, -12)), "disabled crossing")
 sourceMac.edges = true
 expect(!sourceMac.simulate(motion(0, 1)) && !sourceMac.simulate(motion(0, 0)), "inward and vertical motion")
 expect(!sourceMac.simulate(motion(3, -50)), "inset does not bounce")
+sourceMac.handoffs.removeAll()
+otherMac.handoffs.removeAll()
 expect(sourceMac.simulate(motion(0.25, -1)) && sourceMac.route.pointerAway, "one slow outward move")
 let arrival = Crossing.landing(left: false, fraction: Crossing.fraction(321, in: home), in: remote)
 expect(wait { otherMac.testPosition == arrival }, "first arrival at matching height")
+expect(sourceMac.handoffs == [.leaving(CGPoint(x: 0.25, y: 321), -1)], "source veils at the exit point")
+expect(otherMac.handoffs == [.arriving(arrival, 1)], "destination hints at its right edge")
 expect(
     sourceMac.simulate(motion(0, -12, 40)) && wait { otherMac.testPosition?.x == arrival.x - 12 }, "remote movement"
 )
 expect(sourceMac.simulate(motion(0, 40)), "one coalesced reverse swipe")
 expect(wait { !sourceMac.route.pointerAway && otherMac.testPosition == nil }, "return finishes on both sides")
+let homeLanding = Crossing.landing(left: true, fraction: Crossing.fraction(arrival.y + 40, in: remote), in: home)
+expect(sourceMac.testPosition == homeLanding, "return height")
 expect(
-    sourceMac.testPosition
-        == Crossing.landing(left: true, fraction: Crossing.fraction(arrival.y + 40, in: remote), in: home),
-    "return height")
+    sourceMac.handoffs.suffix(2) == [.home, .arriving(homeLanding, -1)],
+    "cursor reappears at the landing point, then the hint")
 expect(sourceMac.simulate(motion(0, -42)) && wait { otherMac.testPosition == arrival }, "fast second crossing")
 expect(otherMac.simulate(motion(0, 1)), "reverse using destination hardware at exclusive maxX")
 expect(
@@ -208,6 +217,7 @@ expect(wait { a.confirmed && b.confirmed }, "transfer messages drained")
 sourceMac.stop()
 otherMac.stop()
 expect(!sourceMac.route.pointerAway && !otherMac.route.pointerAway, "disconnect reclaims devices")
+expect(sourceMac.handoffs.last == .home && otherMac.handoffs.last == .home, "disconnect restores cursors")
 var paused = false
 im.emergency = { paused = true }
 let esc = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true)!
@@ -267,18 +277,68 @@ for _ in 0..<3 {
 a.stop()
 b.stop()
 var contacts = Contacts()
-func fingers(_ x: Double, _ y: Double) -> [CGPoint] { [-0.08, 0, 0.08].map { CGPoint(x: x + $0, y: y) } }
-for (x, y, direction) in [(0.25, 0.5, Swipe.left), (0.75, 0.5, .right), (0.5, 0.75, .up), (0.5, 0.25, .down)] {
-    expect(contacts.process(fingers(0.5, 0.5), time: 1, stepZoom: false) == nil, "swipe begins")
-    expect(
-        contacts.process(fingers(x, y), time: 1.03, stepZoom: false) == .swipe(direction),
-        "three finger \(direction)")
-    expect(contacts.process(fingers(x, y), time: 1.05, stepZoom: false) == nil, "one step only")
-    _ = contacts.process([], time: 1.08, stepZoom: false)
+func fingers(_ x: Double, _ y: Double, count: Int = 3) -> [CGPoint] {
+    [-0.12, -0.04, 0.04, 0.12, 0.2].prefix(count).map { CGPoint(x: x + $0, y: y + ($0 == -0.12 ? -0.1 : 0)) }
 }
-_ = contacts.process([.zero, CGPoint(x: 0.2, y: 0)], time: 2, stepZoom: true)
-expect(contacts.process([.zero, CGPoint(x: 0.3, y: 0)], time: 2.02, stepZoom: true) == .zoomStep(true), "spread")
-expect(contacts.process([.zero, CGPoint(x: 0.1, y: 0)], time: 2.04, stepZoom: true) == .zoomStep(false), "pinch")
+let defaults = GestureMap()
+let expected: [Swipe: GestureAction] = [.left: .spaceRight, .right: .spaceLeft, .up: .missionControl, .down: .appExpose]
+for count in [3, 4] {
+    for (x, y, direction) in [(0.25, 0.5, Swipe.left), (0.75, 0.5, .right), (0.5, 0.75, .up), (0.5, 0.25, .down)] {
+        expect(contacts.process(fingers(0.5, 0.5, count: count), time: 1, stepZoom: false) == nil, "swipe begins")
+        expect(
+            contacts.process(fingers(x, y, count: count), time: 1.03, stepZoom: false)
+                == .action(expected[direction]!), "\(count) finger \(direction)")
+        expect(contacts.process(fingers(x, y, count: count), time: 1.05, stepZoom: false) == nil, "one step only")
+        _ = contacts.process([], time: 1.08, stepZoom: false)
+    }
+}
+// Air settings: three-finger drag, four-finger system swipes.
+var air4 = GestureMap()
+air4.threeHoriz = 0
+air4.threeVert = 0
+air4.threeDrag = true
+_ = contacts.process(fingers(0.5, 0.5), time: 3, map: air4, stepZoom: false)
+expect(contacts.process(fingers(0.2, 0.5), time: 3.03, map: air4, stepZoom: false) == nil, "three finger drag stays a drag")
+_ = contacts.process([], time: 3.06, map: air4, stepZoom: false)
+_ = contacts.process(fingers(0.5, 0.5, count: 4), time: 3.2, map: air4, stepZoom: false)
+expect(
+    contacts.process(fingers(0.5, 0.8, count: 4), time: 3.23, map: air4, stepZoom: false) == .action(.missionControl),
+    "four finger mission control")
+_ = contacts.process([], time: 3.26, map: air4, stepZoom: false)
+// Fingers landing one by one re-anchor instead of firing a swipe.
+_ = contacts.process(fingers(0.5, 0.5, count: 3), time: 4, map: air4, stepZoom: false)
+expect(contacts.process(fingers(0.3, 0.5, count: 4), time: 4.02, map: air4, stepZoom: false) == nil, "count change anchors")
+expect(
+    contacts.process(fingers(0.1, 0.5, count: 4), time: 4.04, map: air4, stepZoom: false) == .action(.spaceRight),
+    "four finger swipe after landing")
+_ = contacts.process([], time: 4.06, map: air4, stepZoom: false)
+func hand(_ scale: CGFloat) -> [CGPoint] {
+    [CGPoint(x: 0.3, y: 0.3), CGPoint(x: 0.45, y: 0.7), CGPoint(x: 0.55, y: 0.72), CGPoint(x: 0.65, y: 0.68)].map {
+        CGPoint(x: 0.5 + ($0.x - 0.5) * scale, y: 0.6 + ($0.y - 0.6) * scale)
+    }
+}
+_ = contacts.process(hand(1), time: 5, map: air4, stepZoom: false)
+expect(contacts.process(hand(0.6), time: 5.05, map: air4, stepZoom: false) == .action(.launchpad), "pinch to Apps")
+_ = contacts.process([], time: 5.08, map: air4, stepZoom: false)
+_ = contacts.process(hand(1), time: 6, map: air4, stepZoom: false)
+expect(contacts.process(hand(1.5), time: 6.05, map: air4, stepZoom: false) == .action(.showDesktop), "spread to desktop")
+_ = contacts.process([], time: 6.08, map: air4, stepZoom: false)
+var tapMap = GestureMap()
+tapMap.threeTap = 2
+_ = contacts.process(fingers(0.5, 0.5), time: 7, map: tapMap, stepZoom: false)
+expect(contacts.process([], time: 7.1, map: tapMap, stepZoom: false) == .action(.lookUp), "three finger tap")
+_ = contacts.process([CGPoint(x: 0.95, y: 0.4), CGPoint(x: 0.96, y: 0.5)], time: 8, map: defaults, stepZoom: false)
+expect(
+    contacts.process([CGPoint(x: 0.82, y: 0.4), CGPoint(x: 0.83, y: 0.5)], time: 8.03, map: defaults, stepZoom: false)
+        == .action(.notificationCenter), "right edge opens Notification Center")
+_ = contacts.process([], time: 8.06, map: defaults, stepZoom: false)
+var pages = GestureMap()
+pages.threeHoriz = 1
+expect(pages.swipe(fingers: 3, .right) == .pageBack && pages.swipe(fingers: 4, .right) == .spaceLeft, "pages mode")
+expect(air4.summary.first?.1 == "三指拖移" && air4.summary.count == 7, "settings summary")
+_ = contacts.process([.zero, CGPoint(x: 0.2, y: 0)], time: 9, stepZoom: true)
+expect(contacts.process([.zero, CGPoint(x: 0.3, y: 0)], time: 9.02, stepZoom: true) == .zoomStep(true), "spread")
+expect(contacts.process([.zero, CGPoint(x: 0.1, y: 0)], time: 9.04, stepZoom: true) == .zoomStep(false), "pinch")
 var quick = PathTiming()
 var slow = PathTiming()
 for n in 1...5 {
@@ -337,9 +397,38 @@ a.send(.swipe(.left))
 expect(wait { source.recorded.count == 4 }, "reverse swipe")
 expect(
     source.recorded[1].flags.contains(.maskControl)
-        && source.recorded[1].getIntegerValueField(.keyboardEventKeycode) == 124, "swipe left selects next Space")
+        && source.recorded[1].getIntegerValueField(.keyboardEventKeycode) == 124
+        && source.recorded[1].flags.contains([.maskSecondaryFn, .maskNumericPad]), "swipe left selects next Space")
 a.send(.zoomStep(false))
 expect(wait { source.recorded.count == 8 } && source.recorded[5].flags.contains(.maskCommand), "zoom compatibility")
+a.send(.gesture(.lookUp))
+expect(
+    wait { source.recorded.count == 14 } && source.performed == [.lookUp]
+        && source.recorded[10].getIntegerValueField(.keyboardEventKeycode) == 2
+        && source.recorded[10].flags.contains([.maskControl, .maskCommand]), "look up chord")
+a.send(.gesture(.missionControl))
+expect(wait { source.recorded.count == 18 } && source.performed.last == .missionControl, "mission control fallback")
+a.send(.rotate(0, 1))
+a.send(.rotate(4.5, 2))
+a.send(.rotate(0, 4))
+expect(wait { source.recorded.count == 21 }, "rotation forwarded")
+let turn = NSEvent(cgEvent: source.recorded[19])!
+expect(turn.type == .rotate && abs(turn.rotation - 4.5) < 0.0001, "AppKit native rotation")
+let volumeUp = MediaKey.make(0, down: true, repeated: false)!
+let volumeUpRelease = MediaKey.make(0, down: false, repeated: false)!
+expect(MediaKey.decode(volumeUp)! == (0, true, false) && MediaKey.decode(volumeUpRelease)!.down == false, "media key codec")
+source.choose(.local)
+expect(!source.simulate(volumeUp) && !source.simulate(volumeUpRelease), "volume stays local with local keyboard")
+source.choose(.keyboard)
+let mediaBefore = dest.recorded.count
+expect(source.simulate(volumeUp), "volume follows the keyboard")
+source.choose(.local)
+expect(source.simulate(volumeUpRelease), "release follows its press")
+expect(!source.simulate(MediaKey.make(21, down: true, repeated: false)!), "keyboard backlight stays local")
+expect(
+    wait { dest.recorded.count == mediaBefore + 2 }
+        && dest.recorded.suffix(2).compactMap { MediaKey.decode($0) }.map(\.down) == [true, false]
+        && MediaKey.decode(dest.recorded.last!)?.code == 0, "volume key replayed on the other Mac")
 expect(wait { b.confirmed }, "gesture traffic acknowledged")
 var motion = [Packet]()
 a.received = { motion.append($0) }

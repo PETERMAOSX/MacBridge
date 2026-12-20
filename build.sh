@@ -8,5 +8,7 @@ iconutil -c icns .build/MacBridge.iconset -o "$app/Contents/Resources/MacBridge.
 plutil -lint Info.plist
 cp Info.plist "$app/Contents/"
 swiftc -swift-version 5 -O -target arm64-apple-macosx14.0 Sources/*.swift -o "$app/Contents/MacOS/MacBridge"
-codesign --force --sign "${SIGN_ID:--}" --options runtime "$app"
+# Ad-hoc by default. A stable SIGN_ID (optionally from SIGN_KEYCHAIN) keeps
+# macOS privacy permissions across updates.
+codesign --force --sign "${SIGN_ID:--}" ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} --options runtime "$app"
 ./Tools/package.sh "$app"

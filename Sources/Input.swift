@@ -8,10 +8,40 @@ private let wheelFields: [CGEventField] = [
     .scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis2,
     .scrollWheelEventIsContinuous, .scrollWheelEventScrollPhase, .scrollWheelEventMomentumPhase,
 ]
+// Media keys arrive as NX_SYSDEFINED events, subtype 8. Forward the ones that act
+// on the computer being used; keyboard backlight, power and eject stay local.
+enum MediaKey {
+    static let type = CGEventType(rawValue: 14)!
+    // 0/1 volume, 7 mute, 2/3 display brightness, 16-20 playback.
+    static let forwarded: Set<Int> = [0, 1, 2, 3, 7, 16, 17, 18, 19, 20]
+    static func decode(_ event: CGEvent) -> (code: Int, down: Bool, repeated: Bool)? {
+        guard let ns = NSEvent(cgEvent: event), ns.type == .systemDefined, ns.subtype.rawValue == 8 else { return nil }
+        let data = ns.data1
+        let state = (data & 0xFF00) >> 8
+        guard state == 0xA || state == 0xB else { return nil }
+        return ((data & 0xFFFF_0000) >> 16, state == 0xA, data & 1 != 0)
+    }
+    static func make(_ code: Int, down: Bool, repeated: Bool) -> CGEvent? {
+        let state = down ? 0xA : 0xB
+        return NSEvent.otherEvent(
+            with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state) << 8),
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, subtype: 8,
+            data1: (code << 16) | (state << 8) | (repeated ? 1 : 0), data2: -1)?.cgEvent
+    }
+}
+
 private let modifierMasks: [UInt16: UInt64] = [
     54: 0x10, 55: 8, 56: 2, 60: 4, 58: 0x20, 61: 0x40, 59: 1, 62: 0x2000,
     63: CGEventFlags.maskSecondaryFn.rawValue,
 ]
+
+// Where the pointer is going, for the cursor veil and the crossing hint.
+// Edge -1 is the left screen edge, 1 the right one, 0 a shortcut transfer.
+enum Handoff: Equatable {
+    case leaving(CGPoint, Int)
+    case arriving(CGPoint, Int)
+    case home
+}
 
 final class Input {
     let link: Link
@@ -21,7 +51,17 @@ final class Input {
         func prepare(mini: Bool) { route = Routing(mini: mini) }
         func simulateTapTimeout() { _ = filter(.tapDisabledByTimeout, CGEvent(source: nil)!) }
         func simulateReturn() { returnPending = true }
+        var performed: [GestureAction] = []
+        var handoffs: [Handoff] = []
     #endif
+    var handoff: (Handoff) -> Void = { _ in }
+    private func announce(_ h: Handoff) {
+        #if TESTING
+            handoffs.append(h)
+        #endif
+        handoff(h)
+    }
+    var gestureMap = GestureMap.current()
     var updated: () -> Void = {}
     var emergency: () -> Void = {}
     var right = true
@@ -34,6 +74,7 @@ final class Input {
     private var readers = [UInt: Contacts]()
     private let touchReader = TouchReader()
     private var magnifying = false
+    private var rotating = false
     private var hasReader = false
     private var touchUntil = 0.0
     private func configureGestures() {
@@ -46,6 +87,7 @@ final class Input {
             return
         }
         var sawFrame = false
+        gestureMap = GestureMap.current()
         hasReader = touchReader.start { [weak self] id, points, time in
             guard let self, self.route.pointerAway, self.link.online, !IsSecureEventInputEnabled() else { return }
             if !sawFrame && !points.isEmpty {
@@ -53,19 +95,17 @@ final class Input {
                 self.gestureStatus("已检测到触控板输入")
             }
             if points.count >= 3 { self.touchUntil = ProcessInfo.processInfo.systemUptime + 0.12 }
-            if let packet = self.readers[id, default: Contacts()].process(
-                points, time: time, stepZoom: self.stepZoom)
+            switch self.readers[id, default: Contacts()].process(
+                points, time: time, map: self.gestureMap, stepZoom: self.stepZoom)
             {
-                if case .swipe(let dir) = packet {
-                    self.link.send(
-                        .swipe(
-                            self.reversed && (dir == .left || dir == .right) ? (dir == .left ? .right : .left) : dir
-                        ))
-                    self.gestureStatus("已发送三指滑动")
-                } else {
-                    self.link.send(packet)
-                    self.gestureStatus("已发送分级缩放")
-                }
+            case .action(let action)?:
+                let sent = self.reversed ? action.mirrored : action
+                self.link.send(.gesture(sent))
+                self.gestureStatus("已发送 · " + sent.label)
+            case .zoomStep(let larger)?:
+                self.link.send(.zoomStep(larger))
+                self.gestureStatus("已发送分级缩放")
+            case nil: break
             }
         }
         gestureStatus(hasReader ? "等待触控板输入" : "未检测到触控板，仍可用原生捏合")
@@ -78,6 +118,7 @@ final class Input {
     private var inboundKeys = [UInt16: Bool]()
     private var inboundButtons = Set<Int>()
     private var outboundButtons = Set<Int>()
+    private var outboundMedia = Set<Int>()
     private var returnPending = false
     private var missingKeys = Set<UInt16>()
     private var missingButtons = Set<Int>()
@@ -110,7 +151,7 @@ final class Input {
         let types: [CGEventType] = [
             .keyDown, .keyUp, .flagsChanged, .mouseMoved, .leftMouseDown, .leftMouseUp,
             .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .leftMouseDragged, .rightMouseDragged,
-            .otherMouseDragged, .scrollWheel, Gestures.touch, Gestures.dock,
+            .otherMouseDragged, .scrollWheel, Gestures.touch, Gestures.dock, MediaKey.type,
         ]
         let mask = types.reduce(UInt64(0)) { $0 | (1 << $1.rawValue) }
         guard
@@ -143,6 +184,8 @@ final class Input {
         missingButtons.removeAll()
         ignored.removeAll()
         outboundButtons.removeAll()
+        outboundMedia.removeAll()
+        announce(.home)
     }
     // Only check inputs already tracked as down. Two successive misses avoid racing
     // with the normal release event while the session event tap is draining.
@@ -191,7 +234,7 @@ final class Input {
         switchPointer(crossing: false)
         updated()
     }
-    private func switchPointer(crossing: Bool, y: Double = 0.5) {
+    private func switchPointer(crossing: Bool, y: Double = 0.5, at exit: CGPoint? = nil) {
         // Keep the event tap fast. Loading a trackpad driver can involve IPC.
         DispatchQueue.main.async { [weak self] in self?.configureGestures() }
         outboundButtons.removeAll()
@@ -201,10 +244,12 @@ final class Input {
             if incomingSide != 0 { returnPending = true }
             outgoingSide = crossing ? (right ? 1 : -1) : 0
             link.send(.enter(outgoingSide, y))
+            announce(.leaving(exit ?? CGEvent(source: nil)?.location ?? .zero, outgoingSide))
         } else {
             outgoingSide = 0
             departureScreen = nil
             link.send(.stopPointer)
+            announce(.home)
         }
     }
     private func shortcut(_ code: UInt16) -> Bool {
@@ -235,6 +280,17 @@ final class Input {
         let field = event.getIntegerValueField
         guard link.online, field(.eventSourceUserData) != tag, !IsSecureEventInputEnabled() else { return false }
         let flags = event.flags.rawValue
+        if type == MediaKey.type {
+            guard let media = MediaKey.decode(event), MediaKey.forwarded.contains(media.code) else { return false }
+            // A release follows its press even if the keyboard target changed in between.
+            if media.down {
+                guard route.keyboardAway else { return false }
+                outboundMedia.insert(media.code)
+            } else if outboundMedia.remove(media.code) == nil {
+                return false
+            }
+            return link.send(.media(media.code, media.down, media.repeated))
+        }
         if type == Gestures.touch || type == Gestures.dock {
             guard route.pointerAway, gesturesEnabled else { return false }
             if type == Gestures.dock { return hasReader && ProcessInfo.processInfo.systemUptime < touchUntil }
@@ -245,6 +301,12 @@ final class Input {
                 guard amount.isFinite, abs(amount) <= 4, [1, 2, 4, 8].contains(phase) else { return false }
                 if phase == 1 { gestureStatus("正在发送原生捏合") }
                 return link.send(.magnify(amount, phase))
+            }
+            if field(Gestures.subtype) == 5 {
+                let degrees = event.getDoubleValueField(Gestures.rotation)
+                let phase = field(Gestures.phase)
+                guard degrees.isFinite, abs(degrees) <= 90, [1, 2, 4, 8].contains(phase) else { return false }
+                return link.send(.rotate(degrees, phase))
             }
             return hasReader && field(Gestures.subtype) == 23
         }
@@ -312,7 +374,7 @@ final class Input {
             {
                 route.point(true)
                 departureScreen = rect
-                switchPointer(crossing: true, y: Crossing.fraction(pos.y, in: rect))
+                switchPointer(crossing: true, y: Crossing.fraction(pos.y, in: rect), at: pos)
                 updated()
                 return true
             }
@@ -348,6 +410,10 @@ final class Input {
         if magnifying {
             post(Gestures.magnify(0, 8, at: position), 0)
             magnifying = false
+        }
+        if rotating {
+            post(Gestures.rotate(0, 8, at: position), 0)
+            rotating = false
         }
         for b in inboundButtons { button(b, false, 1, 0) }
         inboundButtons.removeAll()
@@ -405,12 +471,52 @@ final class Input {
         e?.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy))
         post(e, flags)
     }
+    private func chord(_ code: UInt16, control: Bool, command: Bool) {
+        var flags: UInt64 = 0
+        if control { flags |= CGEventFlags.maskControl.rawValue | 1 }
+        if command { flags |= CGEventFlags.maskCommand.rawValue | 8 }
+        if control { key(59, true, true, false, flags & ~(CGEventFlags.maskCommand.rawValue | 8)) }
+        if command { key(55, true, true, false, flags) }
+        key(code, true, false, false, flags)
+        key(code, false, false, false, flags)
+        if command { key(55, false, true, false, control ? CGEventFlags.maskControl.rawValue | 1 : 0) }
+        if control { key(59, false, true, false, 0) }
+    }
+    private func perform(_ gesture: GestureAction) {
+        #if TESTING
+            performed.append(gesture)
+            let dock: (String) -> Bool = { _ in false }
+        #else
+            let dock = SystemGesture.dock
+        #endif
+        switch gesture {
+        case .spaceLeft: action(123)
+        case .spaceRight: action(124)
+        case .missionControl: if !dock("com.apple.expose.awake") { action(126) }
+        case .appExpose: if !dock("com.apple.expose.front.awake") { action(125) }
+        case .showDesktop: if !dock("com.apple.showdesktop.awake") { key(103, true, false, false, 0); key(103, false, false, false, 0) }
+        case .launchpad:
+            #if !TESTING
+                if !dock("com.apple.launchpad.toggle") { SystemGesture.openApps() }
+            #endif
+        case .lookUp: chord(2, control: true, command: true)
+        case .notificationCenter:
+            #if !TESTING
+                SystemGesture.notificationCenter()
+            #endif
+        case .pageBack: chord(33, control: false, command: true)
+        case .pageForward: chord(30, control: false, command: true)
+        }
+    }
     private func action(_ code: UInt16, command: Bool = false) {
         let modifier: UInt16 = command ? 55 : 59
         let flags: UInt64 = command ? 0x100008 : 0x40001
+        // Real arrow keys carry the fn and keypad flags. The system Space and
+        // Mission Control shortcuts only match when those flags are present.
+        let arrow: UInt64 = (123...126).contains(code) ? 0xA00000 : 0
         key(modifier, true, true, false, flags)
-        key(code, true, false, false, flags)
-        key(code, false, false, false, flags)
+        key(code, true, false, false, flags | arrow)
+        key(code, false, false, false, flags | arrow)
         key(modifier, false, true, false, 0)
     }
     func receive(_ p: Packet) {
@@ -421,7 +527,7 @@ final class Input {
         // The ordered stopPointer/enter message closes this transition.
         if returnPending {
             switch p {
-            case .move, .button, .scroll, .magnify, .swipe, .zoomStep: return
+            case .move, .button, .scroll, .magnify, .rotate, .swipe, .gesture, .zoomStep: return
             default: break
             }
         }
@@ -433,7 +539,22 @@ final class Input {
             case .up: action(126)
             case .down: action(125)
             }
+        case .gesture(let gesture): perform(gesture)
+        case .media(let code, let down, let repeated) where MediaKey.forwarded.contains(code):
+            guard let event = MediaKey.make(code, down: down, repeated: repeated) else { return }
+            event.setIntegerValueField(.eventSourceUserData, value: tag)
+            #if TESTING
+                recorded.append(event)
+            #else
+                // The system volume and brightness handlers listen at the HID level.
+                event.post(tap: .cghidEventTap)
+            #endif
         case .zoomStep(let larger): action(larger ? 24 : 27, command: true)
+        case .rotate(let degrees, let phase):
+            guard let event = Gestures.rotate(degrees, phase, at: position) else { return }
+            if phase == 2 && !rotating { post(Gestures.rotate(0, 1, at: position), 0) }
+            rotating = phase == 1 || phase == 2
+            post(event, 0)
         case .magnify(let delta, let phase):
             guard let event = Gestures.magnify(delta, phase, at: position) else { return }
             if phase == 2 && !magnifying { post(Gestures.magnify(0, 1, at: position), 0) }
@@ -468,14 +589,18 @@ final class Input {
             if side != 0 {
                 incomingSide = side
                 warp(left: side > 0, fraction: y)
+                announce(.arriving(position, side > 0 ? -1 : 1))
             } else if edges {
                 // A manual transfer keeps the current position but can still return at the seam.
                 incomingSide = right ? -1 : 1
             }
         case .leave(let y) where route.pointerAway:
             route.point(false)
-            warp(left: outgoingSide == 0 ? !right : outgoingSide < 0, fraction: y, returning: departureScreen)
+            let left = outgoingSide == 0 ? !right : outgoingSide < 0
+            warp(left: left, fraction: y, returning: departureScreen)
+            let landing = position
             switchPointer(crossing: false)
+            announce(.arriving(landing, left ? -1 : 1))
             updated()
         case .stopPointer:
             releasePointer()

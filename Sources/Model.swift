@@ -29,10 +29,10 @@ enum Vault {
 }
 
 final class Model: ObservableObject {
-    @Published var shortcuts = Shortcuts(UserDefaults.standard.array(forKey: "hotkeys") as? [Int]) {
+    @Published var shortcuts = Shortcuts(UserDefaults.standard.array(forKey: "hotkeys.v2") as? [Int]) {
         didSet {
             input.shortcuts = shortcuts
-            defaults.set(shortcuts.codes, forKey: "hotkeys")
+            defaults.set(shortcuts.codes, forKey: "hotkeys.v2")
         }
     }
     @Published var directInfo = "共享开始后检测"
@@ -59,6 +59,40 @@ final class Model: ObservableObject {
         didSet {
             input.reversed = reversed
             defaults.set(reversed, forKey: "reversed")
+        }
+    }
+    @Published var crossHints = UserDefaults.standard.object(forKey: "crossHints") as? Bool ?? true {
+        didSet { defaults.set(crossHints, forKey: "crossHints") }
+    }
+    @Published var cursorStyle =
+        CursorStyle(rawValue: UserDefaults.standard.string(forKey: "cursorStyle") ?? "") ?? .hide
+    {
+        didSet { defaults.set(cursorStyle.rawValue, forKey: "cursorStyle") }
+    }
+    private let veil = CursorVeil()
+    private let hint = CrossingHint()
+    private func handle(_ handoff: Handoff) {
+        // The peer sits on the right when `right` is set; names follow that layout.
+        let leftName = right ? local : peer
+        let rightName = right ? peer : local
+        switch handoff {
+        case .leaving(let point, let edge):
+            veil.engage(at: point, style: cursorStyle)
+            guard crossHints else { return }
+            if edge == 0 {
+                hint.show(at: point, edge: 0, leftName: "指针", rightName: peer, towardRight: true, arriving: true)
+            } else {
+                hint.show(
+                    at: point, edge: edge, leftName: leftName, rightName: rightName, towardRight: edge > 0,
+                    arriving: false)
+            }
+        case .arriving(let point, let edge):
+            guard crossHints else { return }
+            hint.show(
+                at: point, edge: edge, leftName: leftName, rightName: rightName, towardRight: edge < 0,
+                arriving: true)
+        case .home:
+            veil.release()
         }
     }
     @Published var confirming = false
@@ -131,6 +165,8 @@ final class Model: ObservableObject {
         input.gesturesEnabled = gestures
         input.stepZoom = stepZoom
         input.reversed = reversed
+        // Leave the event tap callback first; FIFO keeps leave/home ordered.
+        input.handoff = { [weak self] handoff in DispatchQueue.main.async { self?.handle(handoff) } }
         if defaults.bool(forKey: "saved") {
             secret = Vault.load()
             saved = true
