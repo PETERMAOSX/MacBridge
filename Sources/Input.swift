@@ -89,7 +89,7 @@ final class Input {
         var sawFrame = false
         gestureMap = GestureMap.current()
         hasReader = touchReader.start { [weak self] id, points, time in
-            guard let self, self.route.pointerAway, self.link.online, !IsSecureEventInputEnabled() else { return }
+            guard let self, self.route.pointerAway, self.link.online else { return }
             if !sawFrame && !points.isEmpty {
                 sawFrame = true
                 self.gestureStatus("已检测到触控板输入")
@@ -207,10 +207,31 @@ final class Input {
         missingButtons = buttons.intersection(outboundButtons)
         if before != route.keyboardAway { updated() }
     }
+    // Secure input belongs to the local keyboard, not the network session.
+    // Drop only local key forwarding. Never query protected keyboard state.
+    #if TESTING
+        var secureInput = false
+    #else
+        private var secureInput: Bool { IsSecureEventInputEnabled() }
+    #endif
+    private func releaseOutboundKeys() {
+        if !route.held.isEmpty {
+            if route.keyboardAway { link.send(.releaseKeys) }
+            for code in route.held { _ = route.key(code, down: false) }
+            updated()
+        }
+        missingKeys.removeAll()
+        ignored.removeAll()
+        for code in outboundMedia { link.send(.media(code, false, false)) }
+        outboundMedia.removeAll()
+    }
     func checkHealth() {
-        guard let tap, link.online, !IsSecureEventInputEnabled() else { return }
+        guard link.online else { return }
+        if secureInput { releaseOutboundKeys(); return }
+        guard let tap else { return }
         if !CGEvent.tapIsEnabled(tap: tap) {
-            link.recover("输入监听异常，正在重连")
+            CGEvent.tapEnable(tap: tap, enable: true)
+            if !CGEvent.tapIsEnabled(tap: tap) { link.recover("输入监听异常，正在重连") }
             return
         }
         if route.held.isEmpty && outboundButtons.isEmpty { return }
@@ -270,15 +291,21 @@ final class Input {
     }
     private func filter(_ type: CGEventType, _ event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout {
-            link.recover("输入监听超时，正在重连")
+            if let tap, !secureInput { CGEvent.tapEnable(tap: tap, enable: true) }
             return false
         }
         if type == .tapDisabledByUserInput {
-            emergency()
+            if !secureInput { emergency() }
             return false
         }
         let field = event.getIntegerValueField
-        guard link.online, field(.eventSourceUserData) != tag, !IsSecureEventInputEnabled() else { return false }
+        guard link.online, field(.eventSourceUserData) != tag else { return false }
+        if type == .keyDown || type == .keyUp || type == .flagsChanged || type == MediaKey.type {
+            if secureInput {
+                releaseOutboundKeys()
+                return false
+            }
+        }
         let flags = event.flags.rawValue
         if type == MediaKey.type {
             guard let media = MediaKey.decode(event), MediaKey.forwarded.contains(media.code) else { return false }
@@ -521,7 +548,7 @@ final class Input {
     }
     func receive(_ p: Packet) {
         #if !TESTING
-            guard tap != nil, !IsSecureEventInputEnabled() else { return }
+            guard tap != nil else { return }
         #endif
         // Events sent before the peer processed .leave still belong to the old screen.
         // The ordered stopPointer/enter message closes this transition.

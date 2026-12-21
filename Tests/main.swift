@@ -254,6 +254,19 @@ receiver.receive(.stopPointer)
 receiver.receive(.enter(0, 0.5))
 receiver.receive(.move(1, 0, 0))
 expect(receiver.recorded.last?.type == .mouseMoved, "fresh pointer session works")
+expect(sender.simulate(press) && wait { receiver.recorded.last?.type == .keyDown }, "hold before protection")
+sender.secureInput = true
+sender.checkHealth()
+expect(wait { receiver.recorded.last?.type == .keyUp } && sender.route.held.isEmpty, "release prior chord")
+expect(!sender.simulate(press) && !sender.simulate(release), "protected keys stay local")
+expect(sender.simulate(scroll) && wait { receiver.recorded.last?.type == .scrollWheel }, "scroll still shared")
+expect(sender.route.pointerAway && sender.route.keyboardAway && a.online && b.online, "preserve routing")
+sender.secureInput = false
+receiver.secureInput = true
+let previous = receiver.recorded.count
+expect(sender.simulate(press) && sender.simulate(release) && wait { receiver.recorded.count == previous + 2 },
+    "peer input still reaches normal event delivery")
+receiver.secureInput = false
 let beforeTimeout = receiver.recorded.count
 b.simulateExpiredHeartbeat()
 expect(sender.simulate(press), "expired remote key must not reach local app")
@@ -265,8 +278,7 @@ expect(sender.simulate(press), "congested key does not fall through")
 expect(wait { !a.online && !b.online }, "congested link resets")
 expect(wait { a.online && b.online }, "reconnect after congestion")
 sender.simulateTapTimeout()
-expect(wait { !a.online && !b.online }, "tap timeout resets transport")
-expect(wait { a.online && b.online }, "tap timeout automatically recovers")
+expect(a.online && b.online, "tap timeout preserves session")
 for _ in 0..<3 {
     a.stop()
     expect(wait { !b.online }, "repeat disconnect")

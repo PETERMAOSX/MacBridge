@@ -258,13 +258,13 @@ final class Model: ObservableObject {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         let blocked =
             locked || asleep || inactive || session?["CGSSessionScreenIsLocked"] as? Bool == true
-            || session?["kCGSSessionOnConsoleKey"] as? Bool == false || IsSecureEventInputEnabled()
+            || session?["kCGSSessionOnConsoleKey"] as? Bool == false
         if blocked || !a || !m {
             if networking {
                 link.stop()
                 networking = false
             }
-            message = blocked ? "锁屏或安全输入期间暂停" : "等待授权"
+            message = blocked ? "屏幕锁定、休眠或用户切换期间暂停" : "等待授权"
         } else if !networking {
             networking = true
             link.start(
