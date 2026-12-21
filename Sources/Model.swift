@@ -1,4 +1,5 @@
 import Carbon
+import ServiceManagement
 import Security
 import SwiftUI
 
@@ -127,7 +128,64 @@ final class Model: ObservableObject {
         didSet {
             input.edge = edge
             defaults.set(edge.rawValue, forKey: "peerEdge")
+            guard !adopting else { return }
+            // The most recent choice on either Mac wins; the peer mirrors it.
+            edgeStamp = Date().timeIntervalSince1970
+            defaults.set(edgeStamp, forKey: "peerEdgeChanged")
+            if online { link.send(.layout(edge.rawValue, edgeStamp)) }
+            redraw()
         }
+    }
+    // MARK: Startup
+
+    @Published private(set) var launchAtLogin = false
+    @Published private(set) var loginNote = ""
+    func setLaunchAtLogin(_ on: Bool) {
+        let service = SMAppService.mainApp
+        do {
+            if on {
+                if service.status != .enabled { try service.register() }
+            } else if service.status == .enabled {
+                try service.unregister()
+            }
+        } catch {
+            loginNote = on ? "无法加入登录项：\(error.localizedDescription)" : "无法移除登录项"
+        }
+        refreshLoginItem()
+    }
+    func refreshLoginItem() {
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled || status == .requiresApproval
+        if status == .requiresApproval {
+            loginNote = "请在「系统设置 › 通用 › 登录项」中允许 MacBridge。"
+        } else if status == .enabled {
+            loginNote = ""
+        }
+    }
+    // Start sharing by itself once permissions and the saved pairing are available.
+    // A manual pause holds until the user starts again or the app relaunches.
+    @Published var autoConnect = UserDefaults.standard.object(forKey: "autoConnect") as? Bool ?? true {
+        didSet {
+            defaults.set(autoConnect, forKey: "autoConnect")
+            if autoConnect { heldByUser = false }
+            check()
+        }
+    }
+    private var heldByUser = false
+    func userPause() {
+        heldByUser = true
+        pause()
+    }
+
+    private var edgeStamp = UserDefaults.standard.double(forKey: "peerEdgeChanged")
+    private var adopting = false
+    private func adoptLayout(_ theirs: Int, _ stamp: Double) {
+        guard stamp > edgeStamp, PeerEdge(rawValue: theirs) != nil, let mine = PeerEdge(rawValue: -theirs) else { return }
+        adopting = true
+        edge = mine
+        adopting = false
+        edgeStamp = stamp
+        defaults.set(stamp, forKey: "peerEdgeChanged")
     }
     private var secret: PairKey?
     private var locked = false
@@ -153,9 +211,15 @@ final class Model: ObservableObject {
         edges = defaults.object(forKey: "edges") as? Bool ?? true
         let legacyRight = defaults.object(forKey: "right") as? Bool ?? !role
         edge = PeerEdge(rawValue: defaults.integer(forKey: "peerEdge")) ?? (legacyRight ? .right : .left)
+        // A placement chosen before sync existed still beats an untouched default.
+        if edgeStamp == 0 && defaults.object(forKey: "peerEdge") != nil {
+            edgeStamp = 1
+            defaults.set(edgeStamp, forKey: "peerEdgeChanged")
+        }
         input.shortcuts = shortcuts
         input.edges = edges
         input.edge = edge
+        input.layoutReceived = { [weak self] edge, stamp in self?.adoptLayout(edge, stamp) }
         link.directStatus = { [weak self] in self?.directInfo = $0 }
         link.lanStatus = { [weak self] in self?.lanInfo = $0 }
         link.radioStatus = { [weak self] in self?.radioInfo = $0 }
@@ -193,12 +257,14 @@ final class Model: ObservableObject {
             }
             if connected {
                 guard self.input.start(mini: self.mini) else {
-                    self.pause()
+                    self.userPause()
                     self.message = "无法接管输入，请检查权限后重启应用"
                     return
                 }
                 self.activity = ProcessInfo.processInfo.beginActivity(
                     options: .userInitiatedAllowingIdleSystemSleep, reason: "MacBridge 正在共享键盘与指针")
+                self.input.refreshScreens()
+                self.link.send(.layout(self.edge.rawValue, self.edgeStamp))
             } else {
                 self.input.stop()
                 self.recentRTTs.removeAll()
@@ -212,7 +278,15 @@ final class Model: ObservableObject {
             self?.objectWillChange.send()
             self?.redraw()
         }
-        input.emergency = { [weak self] in self?.pause() }
+        input.emergency = { [weak self] in self?.userPause() }
+        // Both options default to on. Register the login item once; afterwards the
+        // system setting is the source of truth.
+        if !defaults.bool(forKey: "loginItemInitialized") {
+            defaults.set(true, forKey: "loginItemInitialized")
+            setLaunchAtLogin(true)
+        } else {
+            refreshLoginItem()
+        }
         let center = NSWorkspace.shared.notificationCenter
         func observe(_ name: NSNotification.Name, _ update: @escaping (Model) -> Void) {
             _ = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -252,6 +326,8 @@ final class Model: ObservableObject {
         let m = CGPreflightListenEventAccess()
         if access != a { access = a }
         if monitor != m { monitor = m }
+        input.refreshScreens()
+        if autoConnect, !running, !heldByUser, saved, canStart { start() }
         guard running, let secret else { return }
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         let blocked =
@@ -309,6 +385,7 @@ final class Model: ObservableObject {
             saved = true
         }
         defaults.set(host, forKey: "host")
+        heldByUser = false
         running = true
         check()
         redraw()

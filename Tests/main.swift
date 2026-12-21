@@ -449,6 +449,11 @@ a.send(.rotate(0, 4))
 expect(wait { source.recorded.count == 21 }, "rotation forwarded")
 let turn = NSEvent(cgEvent: source.recorded[19])!
 expect(turn.type == .rotate && abs(turn.rotation - 4.5) < 0.0001, "AppKit native rotation")
+var layouts = [(Int, Double)]()
+dest.layoutReceived = { layouts.append(($0, $1)) }
+b.send(.layout(PeerEdge.top.rawValue, 12.5))
+expect(wait { layouts.count == 1 } && layouts[0].0 == -2 && layouts[0].1 == 12.5, "placement reaches the peer")
+expect(PeerEdge(rawValue: -layouts[0].0) == .bottom, "peer mirrors top as bottom")
 let volumeUp = MediaKey.make(0, down: true, repeated: false)!
 let volumeUpRelease = MediaKey.make(0, down: false, repeated: false)!
 expect(MediaKey.decode(volumeUp)! == (0, true, false) && MediaKey.decode(volumeUpRelease)!.down == false, "media key codec")

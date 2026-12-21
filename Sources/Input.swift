@@ -123,6 +123,10 @@ final class Input {
     private var missingKeys = Set<UInt16>()
     private var missingButtons = Set<Int>()
     private var incomingSide = 0
+    // True while the other Mac's pointer is on this Mac's screens.
+    private(set) var remoteIn = false {
+        didSet { if remoteIn != oldValue { updated() } }
+    }
     private var cursor: CGPoint?
     #if TESTING
         var testPosition: CGPoint? { cursor }
@@ -139,12 +143,17 @@ final class Input {
             CGEventFilterMask(rawValue: 7), state: .eventSuppressionStateRemoteMouseDrag)
         refreshScreens()
     }
+    // Called on every health tick: a list read while the display slept can be
+    // empty, and an empty list would silently disable every screen-edge crossing.
     func refreshScreens() {
         var ids = [CGDirectDisplayID](repeating: 0, count: 32)
         var count: UInt32 = 0
         CGGetActiveDisplayList(32, &ids, &count)
-        screens = ids.prefix(Int(count)).map { CGDisplayBounds($0) }
+        if count == 0 { CGGetOnlineDisplayList(32, &ids, &count) }
+        let frames = ids.prefix(Int(count)).map { CGDisplayBounds($0) }.filter { !$0.isEmpty }
+        if !frames.isEmpty && frames != screens { screens = frames }
     }
+    var layoutReceived: (Int, Double) -> Void = { _, _ in }
     func start(mini: Bool) -> Bool {
         stop()
         route = Routing(mini: mini)
@@ -263,6 +272,7 @@ final class Input {
         if route.pointerAway {
             // Ignore the previous controller's in-flight motion until its stop arrives.
             if incomingSide != 0 { returnPending = true }
+            remoteIn = false
             outgoingSide = crossing ? edge.rawValue : 0
             link.send(.enter(outgoingSide, y))
             announce(.leaving(exit ?? CGEvent(source: nil)?.location ?? .zero, outgoingSide))
@@ -447,6 +457,7 @@ final class Input {
         returnPending = false
         incomingSide = 0
         cursor = nil
+        remoteIn = false
     }
     private var position: CGPoint { cursor ?? CGEvent(source: nil)?.location ?? .zero }
     private func button(_ b: Int, _ down: Bool, _ count: Int, _ flags: UInt64) {
@@ -485,6 +496,7 @@ final class Input {
             returnPending = true
             link.send(.leave(seam.fraction(p, in: exit)))
             incomingSide = 0
+            remoteIn = false
             return
         }
         cursor = p
@@ -567,6 +579,7 @@ final class Input {
             case .down: action(125)
             }
         case .gesture(let gesture): perform(gesture)
+        case .layout(let edge, let stamp): layoutReceived(edge, stamp)
         case .media(let code, let down, let repeated) where MediaKey.forwarded.contains(code):
             guard let event = MediaKey.make(code, down: down, repeated: repeated) else { return }
             event.setIntegerValueField(.eventSourceUserData, value: tag)
@@ -613,6 +626,7 @@ final class Input {
                 switchPointer(crossing: false)
                 updated()
             }
+            remoteIn = true
             if let seam = PeerEdge(rawValue: -side) {
                 incomingSide = side
                 warp(edge: seam, fraction: y)

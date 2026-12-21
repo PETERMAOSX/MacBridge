@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.1/MacBridge-0.6.1-arm64.dmg"><strong>下载 MacBridge 0.6.1 · Apple Silicon</strong></a>
+  <a href="https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.5/MacBridge-0.6.5-arm64.dmg"><strong>下载 MacBridge 0.6.5 · Apple Silicon</strong></a>
   &nbsp;·&nbsp; <a href="docs/USAGE.md">中文使用说明</a>
   &nbsp;·&nbsp; <a href="https://github.com/PETERMAOSX/MacBridge/releases">所有版本</a>
   &nbsp;·&nbsp; <a href="LICENSE">MIT</a>
@@ -18,24 +18,35 @@
 
 用 Mac mini 的鼠标点进文稿，然后直接在 MacBook Air 上打字。**不用碰 Air 的触控板，也不用再点一次。** 在「智能跟随」模式下，键盘跟着最近一次点击走，移动和滚动不会抢走输入焦点。
 
+## 两个常用操作
+
+### 按桌面摆放调整跨屏方向
+
+按住示意图里另一台 Mac 的名称或图标，拖到本机的上、下、左、右任一侧。也可以右键选择位置。只需改一台，另一台会自动同步。图中把 Air 从下方移到了右侧，之后从 mini 的右边缘就能进入 Air。
+
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/control-dark.png">
-    <img src="docs/control-light.png" width="480" alt="MacBridge 控制面板示例。Air 的键盘控制 mini，触控板留在 Air，Wi-Fi 直连和局域网并行发送，蓝牙备用。">
-  </picture>
-  <br><sub>界面示例 · 蓝色图标指示本机输入设备的目标，图中延迟为示例数据。</sub>
+  <img src="docs/placement.gif" width="520" alt="把 MacBook Air 从 Mac mini 下方拖到右侧，两台设备改为左右排列">
+</p>
+
+### 分开切换键盘和指针
+
+**蓝色图标表示本机键盘或指针当前控制的设备。** 图中先点 Air 的键盘图标，鼠标仍留在 mini。再点 Air 的指针图标，键鼠就都交给 Air。想恢复点击跟随，在「控制 → 控制模式」选择「智能跟随」。
+
+<p align="center">
+  <img src="docs/controls.gif" width="520" alt="先把键盘切到 Air，保留 mini 的鼠标控制，再把指针也切到 Air">
+  <br><sub>两段动图使用 v0.6.5 界面和示例连接数据。</sub>
 </p>
 
 ## 快速开始
 
-**建议两台 Mac 一起升级到 0.6.1。** 这样两端打开密码框时都能保持连接。0.6.x 与 0.5.0 的通信协议不兼容。原配对码可以继续使用，系统可能要求重新授权。
+**请将两台 Mac 一起升级到 0.6.5。** 0.6.2 及更早版本无法与本版互连。原配对可保留，系统可能要求重新授权。
 
 适用于两台 **Apple Silicon Mac**，构建目标为 **macOS 14 及以上**。已用 Mac mini 和 M4 MacBook Air 联测。两台各自保留桌面，应用只转发输入。
 
-1. 两台都下载同一份 [DMG](https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.1/MacBridge-0.6.1-arm64.dmg)，将 MacBridge 拖入「应用程序」，再打开。
-2. 在两台 Mac 的「设备连接」页授权**辅助功能**和**输入监控**。使用自动模式时，允许本地网络和蓝牙访问。
+1. 两台都下载同一份 [DMG](https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.5/MacBridge-0.6.5-arm64.dmg)，将 MacBridge 拖入「应用程序」，再打开。
+2. 首次打开时在设置页为两台 Mac 授权**辅助功能**和**输入监控**。使用自动模式时，允许本地网络和蓝牙访问。
 3. 在 mini 上选择「Mac mini」并生成配对码，在 Air 上选择「MacBook Air」并输入同一配对码。先在 mini、再在 Air 点击「开始共享」。
-4. 默认 Air 在左、mini 在右。若实际位置相反，在两边的「键盘与指针」页调整方向。向相邻边缘推就能跨屏。
+4. 默认 Air 在左、mini 在右。若实际位置不同，在主界面示意图里拖动另一台 Mac，两边会自动同步。向相邻边缘推就能跨屏。
 
 > [!IMPORTANT]
 > 此版本采用本地自签名，未经 Apple 公证。安装前请确认来源并[校验下载文件](docs/USAGE.md#校验下载文件)。配对码可用于控制设备，请勿公开。要立即停止共享，按 **Control + Option + Esc**。
@@ -45,12 +56,14 @@
 | 你想做什么 | 操作 |
 | --- | --- |
 | 用另一台 Mac 的键盘输入 | 在目标 Mac 上单击输入位置，保持「智能跟随」 |
-| 单独切换键盘或指针 | 点击设备下的键盘或指针图标。需要快捷键时在「快捷键」页设置，默认不启用 |
+| 单独切换键盘或指针 | 点击设备卡片上的键盘或指针图标。需要快捷键时在「控制」页设置，默认不启用 |
 | 调音量、亮度、播放 | 直接按功能键，作用于键盘当前控制的那台 Mac |
 | 切换桌面、调度中心、启动台、缩放图片 | 将触控板指针移到对端，按本机系统设置使用三指或四指轻扫、捏合、张开 |
-| 找到菜单栏面板 | 点击菜单栏的键盘图标。关闭窗口后仍可共享 |
+| 找到菜单栏面板 | 点击菜单栏的双机图标，选择「打开 MacBridge…」。关闭窗口后仍可共享 |
 
-穿屏时，屏幕边缘会短暂亮起并显示「从哪台到哪台」的方向标签。指针离开的那台 Mac 会原地隐藏光标，指针回来时光标从交接处出现。也可改为半透明的非激活样式，在「键盘与指针 › 穿屏体验」中设置。
+在「通用」中可设置「登录时打开」和「自动连接已配对的 Mac」。两项默认开启。手动暂停后，打开右上角的共享开关即可继续。点两台设备之间的通道标签可查看延迟和断线记录。
+
+穿屏时，屏幕边缘会短暂亮起并显示「从哪台到哪台」的方向标签。指针离开的那台 Mac 会原地隐藏光标，指针回来时光标从交接处出现。也可改为半透明的非激活样式，在「控制 › 穿屏」中设置。
 
 MacBridge 在自动模式下尝试 **Wi-Fi 直连（AWDL）、局域网和蓝牙**。两条 Wi-Fi 路径可并行发送同一输入，接收端按序去重。蓝牙可在网络拥塞或断开时接管。每条连接都使用配对凭据进行 TLS 验证，配对码保存在系统钥匙串中。
 
