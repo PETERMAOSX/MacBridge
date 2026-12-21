@@ -437,6 +437,12 @@ final class Input {
             if route.pointerAway { return link.send(.move(dx, dy, flags)) }
             let pos = event.location
             cursor = pos
+            // Buttons the other Mac pressed here only matter while its pointer is here.
+            // A release lost on the way must not block every later crossing.
+            if !remoteIn && !inboundButtons.isEmpty {
+                for b in inboundButtons { button(b, false, 1, 0) }
+                inboundButtons.removeAll()
+            }
             if edges, route.canCross, type == .mouseMoved, inboundButtons.isEmpty,
                 let rect = Crossing.exitScreen(at: pos, dx: dx, dy: dy, edge: edge, screens: screens)
             {

@@ -44,6 +44,7 @@ final class CursorVeil {
     private var engaged = false
     private var hidden = false
     private var ghost: NSPanel?
+    private var shield: NSPanel?
     private let isVisible: Visible?
     private(set) var canHide = false
 
@@ -66,6 +67,7 @@ final class CursorVeil {
         // physical mouse is driving the other Mac. Deltas still reach the event tap.
         CGAssociateMouseAndMouseCursorPosition(0)
         guard style != .keep else { return }
+        if canHide { showShield(at: point) }
         if canHide, CGDisplayHideCursor(CGMainDisplayID()) == .success { hidden = true }
         let stillVisible = !hidden || (isVisible?() ?? 0) != 0
         if style == .dim || stillVisible { showGhost(at: point, overCursor: stillVisible) }
@@ -76,11 +78,37 @@ final class CursorVeil {
         engaged = false
         ghost?.orderOut(nil)
         ghost = nil
+        shield?.orderOut(nil)
+        shield = nil
         if hidden {
             CGDisplayShowCursor(CGMainDisplayID())
             hidden = false
         }
         CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    // The window under the cursor decides what it looks like. Over the Dock or
+    // the menu bar that is another app, which shows it again and ignores our
+    // hide. A tiny, practically invisible window of our own under the frozen
+    // cursor keeps it ours. The cursor stays where it is: moving it while the
+    // mouse is detached freezes the physical mouse.
+    private func showShield(at point: CGPoint) {
+        let p = appKit(point)
+        let side: CGFloat = 32
+        let panel = overlayPanel(NSRect(x: p.x - side / 2, y: p.y - side / 2, width: side, height: side))
+        panel.ignoresMouseEvents = false
+        panel.backgroundColor = NSColor(white: 0, alpha: 0.01)
+        panel.level = .screenSaver
+        panel.contentView = BlankCursorView()
+        panel.orderFrontRegardless()
+        shield = panel
+        BlankCursorView.blank.set()
+        for delay in [0.05, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard self?.shield != nil else { return }
+                BlankCursorView.blank.set()
+            }
+        }
     }
 
     // A faded arrow with a small badge: the pointer is parked, not active.
@@ -104,6 +132,11 @@ final class CursorVeil {
         }
         ghost = panel
     }
+}
+
+private final class BlankCursorView: NSView {
+    static let blank = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16)), hotSpot: .zero)
+    override func resetCursorRects() { addCursorRect(bounds, cursor: Self.blank) }
 }
 
 private struct ParkedCursor: View {

@@ -531,27 +531,27 @@ expect(
     "Bluetooth coalescing preserves click order")
 expect(wait { b.confirmed }, "motion barrier acknowledged")
 motion.removeAll()
-for _ in 0..<5 { b.send(.releaseKeys) }
+for _ in 0..<10 { b.send(.releaseKeys) }
 for _ in 0..<100 { b.send(.move(1, -1, 0)) }
 expect(
-    wait { motion == Array(repeating: .releaseKeys, count: 5) + [.move(100, -100, 0)] },
+    wait { motion == Array(repeating: .releaseKeys, count: 10) + [.move(100, -100, 0)] },
     "ACK resumes coalesced motion")
 expect(wait { b.confirmed }, "pending displacement acknowledged")
 motion.removeAll()
 motion.removeAll()
-for _ in 0..<5 { b.send(.releaseKeys) }
+for _ in 0..<10 { b.send(.releaseKeys) }
 for _ in 0..<8 { b.send(.move(0.125, -0.25, 0)) }
 expect(
-    wait { motion == Array(repeating: .releaseKeys, count: 5) + [.move(1, -2, 0)] },
+    wait { motion == Array(repeating: .releaseKeys, count: 10) + [.move(1, -2, 0)] },
     "fractional motion is not truncated while coalescing")
 expect(wait { b.confirmed }, "fractional displacement acknowledged")
 motion.removeAll()
-for _ in 0..<5 { b.send(.releaseKeys) }
+for _ in 0..<10 { b.send(.releaseKeys) }
 b.send(.move(5, -1, 0))
 b.send(.key(12, false, false, false, 0))
 expect(
     wait {
-        motion == Array(repeating: .releaseKeys, count: 5) + [.move(5, -1, 0), .key(12, false, false, false, 0)]
+        motion == Array(repeating: .releaseKeys, count: 10) + [.move(5, -1, 0), .key(12, false, false, false, 0)]
     }, "key bypasses throttle in order")
 left.stop()
 expect(wait { !a.online && !b.online }, "stream closed")

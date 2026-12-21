@@ -71,6 +71,12 @@ final class Model: ObservableObject {
     {
         didSet { defaults.set(transport.rawValue, forKey: "transport") }
     }
+    @Published var directAlways = UserDefaults.standard.object(forKey: "directAlways") as? Bool ?? true {
+        didSet {
+            defaults.set(directAlways, forKey: "directAlways")
+            link.directAlways = directAlways
+        }
+    }
     @Published var gestures = UserDefaults.standard.object(forKey: "gestures") as? Bool ?? true {
         didSet {
             input.gesturesEnabled = gestures
@@ -418,6 +424,7 @@ final class Model: ObservableObject {
             message = blocked ? "休眠或切换用户期间暂停" : "等待授权"
         } else if !networking {
             networking = true
+            link.directAlways = directAlways
             link.start(
                 secret, server: mini, host: host.trimmingCharacters(in: .whitespacesAndNewlines),
                 transport: transport)

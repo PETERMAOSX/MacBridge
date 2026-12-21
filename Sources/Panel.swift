@@ -176,7 +176,11 @@ struct Panel: View {
                 ForEach(Transport.allCases) { Text($0.rawValue).tag($0) }
             }
             .disabled(model.running)
-            .help(model.running ? "暂停共享后可修改" : "自动：局域网优先，蓝牙热备；局域网故障时再启用 Wi-Fi 直连（直连会让 Wi-Fi 跳信道、增加延迟）")
+            .help(model.running ? "暂停共享后可修改" : "自动：局域网、Wi-Fi 直连与蓝牙互为备份")
+            if model.transport == .auto {
+                Toggle("始终保持 Wi-Fi 直连", isOn: $model.directAlways)
+                    .help("开启：Wi-Fi 直连（AWDL）与局域网同时发送，任一路先到即用，网络波动时更稳。关闭：直连仅在局域网断开时启用，Wi-Fi 跳信道更少，网络安静时延迟更低。")
+            }
             if !model.mini && model.transport != .bluetooth {
                 TextField("mini 地址", text: $model.host, prompt: Text("自动发现"))
                     .disabled(model.running)

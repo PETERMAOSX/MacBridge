@@ -189,6 +189,9 @@ final class Link {
     private var timer: Timer?
     private var key: PairKey?
     private var server = false
+    // Keep the Wi-Fi direct (AWDL) lane up next to the local network and send every
+    // event over both. Off: the lane waits until the local network fails.
+    var directAlways = false
     private var host = ""
     private var resetting = false
     // Peer-to-peer Wi-Fi (AWDL) makes the Wi-Fi radio hop between channels,
@@ -337,9 +340,9 @@ final class Link {
         guard transport == .auto else { return }
         #if TESTING
             if disableDirect { return }
-            let standby = !server && !forceDirect
+            let standby = !server && !forceDirect && !directAlways
         #else
-            let standby = !server
+            let standby = !server && !directAlways
         #endif
         // The Mac that connects decides whether the peer-to-peer lane exists.
         if standby {
@@ -492,10 +495,15 @@ final class Link {
         // alone should not push the ordered stream onto the slower radio.
         let racing = active !== ble && direct.online && lan.online
         let canSwitch = !racing || age > 0.30 || (backup !== ble && now - switched > 4)
-        if active.expired(now)
-            || (canSwitch
-                && active.timing.prefer(backup.timing, at: stamp, dwell: now - switched, unconfirmed: age))
-        {
+        // Bluetooth is the last resort: measured on a busy Wi-Fi it delivers motion in
+        // 30 to 140 ms bursts, far worse than a slow local network. Move the ordered
+        // stream onto it only when Wi-Fi has really stalled; delayed rescue copies
+        // (below) already cover shorter hiccups without leaving Wi-Fi.
+        let preferred =
+            backup === ble
+            ? age > 0.35
+            : active.timing.prefer(backup.timing, at: stamp, dwell: now - switched, unconfirmed: age)
+        if active.expired(now) || (canSwitch && preferred) {
             select(backup)
         } else if let first = unacked.first, first.number > rescuedThrough {
             // If both Wi-Fi routes already carry copies, use the independent
@@ -525,6 +533,9 @@ final class Link {
             }
         }
         choose()
+        // Only a local network that is down calls up the peer-to-peer lane. When
+        // the Wi-Fi is merely slow, AWDL makes it slower still: it takes the radio
+        // off the router's channel. Bluetooth covers those stretches instead.
         if lan.online && !lan.expired(now) {
             lanFailingSince = nil
             if lanHealthySince == nil { lanHealthySince = now }
@@ -634,9 +645,9 @@ final class Link {
     // ACK re-opens the window. Ordered actions always bypass this throttle.
     private func scheduleMotion() {
         guard queuedMotion != nil, motionTask == nil,
-            unacked.count < (viaBluetooth ? 5 : 16)
+            unacked.count < (viaBluetooth ? 10 : 16)
         else { return }
-        let delay = (viaBluetooth ? 0.016 : 0.004) - (now - lastMotion)
+        let delay = (viaBluetooth ? 0.008 : 0.004) - (now - lastMotion)
         guard delay > 0 else {
             flushMotion()
             return
