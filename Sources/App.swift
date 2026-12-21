@@ -49,7 +49,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         show()
         return true
     }
-    func applicationWillTerminate(_ notification: Notification) { model.pause() }
+    func applicationWillTerminate(_ notification: Notification) {
+        model.pause()
+        // Releases held input and restores an enlarged pointer.
+        model.input.stop()
+    }
     func redraw() {
         guard let button = item?.button else { return }
         let route = model.input.route
@@ -130,6 +134,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
+        if model.canWakePeer {
+            _ = add("唤醒 \(model.peer)", #selector(wake), symbol: "power")
+        }
         if model.running {
             let row = add("暂停共享", #selector(pause), symbol: "pause.circle")
             row.keyEquivalent = "\u{1b}"
@@ -148,6 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func pause() { model.userPause() }
     @objc private func start() { model.start() }
+    @objc private func wake() { model.wakePeer() }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func choose(_ sender: NSMenuItem) { model.input.choose(Mode.allCases[sender.tag]) }
 }

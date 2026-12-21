@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.5/MacBridge-0.6.5-arm64.dmg"><strong>下载 MacBridge 0.6.5 · Apple Silicon</strong></a>
+  <a href="https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.7/MacBridge-0.6.7-arm64.dmg"><strong>下载 MacBridge 0.6.7 · Apple Silicon</strong></a>
   &nbsp;·&nbsp; <a href="docs/USAGE.md">中文使用说明</a>
   &nbsp;·&nbsp; <a href="https://github.com/PETERMAOSX/MacBridge/releases">所有版本</a>
   &nbsp;·&nbsp; <a href="LICENSE">MIT</a>
@@ -39,11 +39,11 @@
 
 ## 快速开始
 
-**请将两台 Mac 一起升级到 0.6.5。** 0.6.2 及更早版本无法与本版互连。原配对可保留，系统可能要求重新授权。
+**请将两台 Mac 一起升级到 0.6.7。** 本版使用通信协议 7，无法与 0.6.6 及更早版本互连。原配对可保留，系统可能要求重新授权。
 
 适用于两台 **Apple Silicon Mac**，构建目标为 **macOS 14 及以上**。已用 Mac mini 和 M4 MacBook Air 联测。两台各自保留桌面，应用只转发输入。
 
-1. 两台都下载同一份 [DMG](https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.5/MacBridge-0.6.5-arm64.dmg)，将 MacBridge 拖入「应用程序」，再打开。
+1. 两台都下载同一份 [DMG](https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.7/MacBridge-0.6.7-arm64.dmg)，将 MacBridge 拖入「应用程序」，再打开。
 2. 首次打开时在设置页为两台 Mac 授权**辅助功能**和**输入监控**。使用自动模式时，允许本地网络和蓝牙访问。
 3. 在 mini 上选择「Mac mini」并生成配对码，在 Air 上选择「MacBook Air」并输入同一配对码。先在 mini、再在 Air 点击「开始共享」。
 4. 默认 Air 在左、mini 在右。若实际位置不同，在主界面示意图里拖动另一台 Mac，两边会自动同步。向相邻边缘推就能跨屏。
@@ -57,15 +57,22 @@
 | --- | --- |
 | 用另一台 Mac 的键盘输入 | 在目标 Mac 上单击输入位置，保持「智能跟随」 |
 | 单独切换键盘或指针 | 点击设备卡片上的键盘或指针图标。需要快捷键时在「控制」页设置，默认不启用 |
+| 唤醒息屏的另一台 Mac | 把指针推到相邻边缘即可点亮息屏的 Mac。若已睡眠，可在菜单栏尝试「唤醒」，[查看条件](docs/USAGE.md#唤醒息屏或睡眠的-mac) |
 | 调音量、亮度、播放 | 直接按功能键，作用于键盘当前控制的那台 Mac |
 | 切换桌面、调度中心、启动台、缩放图片 | 将触控板指针移到对端，按本机系统设置使用三指或四指轻扫、捏合、张开 |
+| 调整对端菜单栏图标的位置 | 按住 ⌘，拖动允许移动的图标 |
+| 在另一台 Mac 上找指针 | 快速左右来回晃动几次，指针会短暂放大 |
 | 找到菜单栏面板 | 点击菜单栏的双机图标，选择「打开 MacBridge…」。关闭窗口后仍可共享 |
+
+在支持连续手势的系统上，三指或四指轻扫切换桌面、打开调度中心或应用窗口时，画面会跟随手指移动。滑到一半反向滑回即可取消。
 
 在「通用」中可设置「登录时打开」和「自动连接已配对的 Mac」。两项默认开启。手动暂停后，打开右上角的共享开关即可继续。点两台设备之间的通道标签可查看延迟和断线记录。
 
 穿屏时，屏幕边缘会短暂亮起并显示「从哪台到哪台」的方向标签。指针离开的那台 Mac 会原地隐藏光标，指针回来时光标从交接处出现。也可改为半透明的非激活样式，在「控制 › 穿屏」中设置。
 
-MacBridge 在自动模式下尝试 **Wi-Fi 直连（AWDL）、局域网和蓝牙**。两条 Wi-Fi 路径可并行发送同一输入，接收端按序去重。蓝牙可在网络拥塞或断开时接管。每条连接都使用配对凭据进行 TLS 验证，配对码保存在系统钥匙串中。
+自动模式优先使用**局域网**，**蓝牙**保持备用。局域网不可用时，MacBridge 会尝试 **Wi-Fi 直连（AWDL）**。局域网恢复稳定约 15 秒后，直连回到待命状态，减少 Wi-Fi 切换信道带来的延迟波动。
+
+连接使用 TLS 验证和加密。升级后，配对码会从钥匙串迁移到本机的明文文件（权限 600）。以同一用户身份运行且能访问该目录的程序也可能读到它。请勿分享该文件，详见[隐私、更新和卸载](docs/USAGE.md#隐私更新和卸载)。
 
 **当前限制**　智能缩放（双指轻点两下）暂不支持。高级手势依赖非公开系统接口，兼容性随 macOS 和目标应用而异。暂不支持跨机拖放文件、屏幕镜像或剪贴板同步。
 

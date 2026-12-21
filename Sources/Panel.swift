@@ -166,6 +166,8 @@ struct Panel: View {
                 isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
             Toggle("自动连接已配对的 Mac", isOn: $model.autoConnect)
                 .help("启动、唤醒或解锁后自动开始共享；手动暂停后保持暂停")
+            Toggle("息屏后可被另一台唤醒", isOn: $model.stayAwake)
+                .help("连接期间阻止这台 Mac 自动进入系统睡眠，屏幕仍会按时关闭。把指针移过来即可点亮屏幕；锁屏时可直接用另一台的键盘输入密码。")
         } footer: {
             if !model.loginNote.isEmpty { Text(model.loginNote).foregroundStyle(.orange) }
         }
@@ -174,7 +176,7 @@ struct Panel: View {
                 ForEach(Transport.allCases) { Text($0.rawValue).tag($0) }
             }
             .disabled(model.running)
-            .help(model.running ? "暂停共享后可修改" : "自动：Wi-Fi 直连、局域网与蓝牙互为备份")
+            .help(model.running ? "暂停共享后可修改" : "自动：局域网优先，蓝牙热备；局域网故障时再启用 Wi-Fi 直连（直连会让 Wi-Fi 跳信道、增加延迟）")
             if !model.mini && model.transport != .bluetooth {
                 TextField("mini 地址", text: $model.host, prompt: Text("自动发现"))
                     .disabled(model.running)

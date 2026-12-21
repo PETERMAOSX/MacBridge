@@ -17,7 +17,7 @@ plutil -replace CFBundleIdentifier -string local.MacBridge.LinkCheck "$app/Conte
 plutil -replace CFBundleExecutable -string joint "$app/Contents/Info.plist"
 plutil -replace CFBundleName -string MacBridgeCheck "$app/Contents/Info.plist"
 plutil -replace CFBundleDisplayName -string 'MacBridge 联测' "$app/Contents/Info.plist"
-swiftc -O -DTESTING Sources/{Link,Routing,Input,Cursor,Gestures,Bluetooth}.swift Tests/TwoMac/main.swift -o "$app/Contents/MacOS/joint"
+swiftc -O -DTESTING Sources/{Link,Routing,Input,Cursor,Gestures,Bluetooth,Wake}.swift Tests/TwoMac/main.swift -o "$app/Contents/MacOS/joint"
 codesign --force --sign - --options runtime "$app"
 ```
 
@@ -37,7 +37,7 @@ mode=tricross
 | dual / tri | 模拟局域网停发和中断，tri 还会停止测试直连监听 |
 | cycle / load / stress | 反复重连、连续位移、通道切换压力测试 |
 
-两端模式要一致。同一时间只运行一组联测，测试局域网端口为 49284。网络故障只注入测试程序，不修改系统网络。联测可能改变无线网络负载。
+以 tri 开头的模式会强制建立 Wi-Fi 直连，以便同时测试三条通道。正式版仅在局域网不可用时尝试建立直连。两端模式要一致。同一时间只运行一组联测，测试局域网端口为 49284。网络故障只注入测试程序，不修改系统网络。联测可能改变无线网络负载。
 
 要单独测量传输层，编译时将 Tests/TwoMac/main.swift 换为 Tests/Latency/main.swift。使用 lan、peer 或 peerqos 模式，测试端口为 49286。输出包含本地接口及地址，公开前应脱敏。
 

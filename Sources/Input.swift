@@ -77,6 +77,14 @@ final class Input {
     private var rotating = false
     private var hasReader = false
     private var touchUntil = 0.0
+    // Last dock swipe forwarded by this Mac, and the frame of a swipe still open here.
+    private var dockForwarded = -10.0
+    private var openSwipe: Data?
+    private let shake = ShakeLocator()
+    // The system's own dock swipes reach the other Mac frame by frame and follow the fingers.
+    private static let dockDriven: Set<GestureAction> = [
+        .spaceLeft, .spaceRight, .missionControl, .appExpose, .launchpad, .showDesktop,
+    ]
     private func configureGestures() {
         touchReader.stop()
         readers.removeAll()
@@ -100,8 +108,18 @@ final class Input {
             {
             case .action(let action)?:
                 let sent = self.reversed ? action.mirrored : action
-                self.link.send(.gesture(sent))
-                self.gestureStatus("已发送 · " + sent.label)
+                guard Self.dockDriven.contains(action) else {
+                    self.link.send(.gesture(sent))
+                    self.gestureStatus("已发送 · " + sent.label)
+                    return
+                }
+                // Fallback only: the live swipe normally arrives first or right after.
+                let recognized = ProcessInfo.processInfo.systemUptime
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self, self.route.pointerAway, self.dockForwarded < recognized - 1 else { return }
+                    self.link.send(.gesture(sent))
+                    self.gestureStatus("已发送 · " + sent.label)
+                }
             case .zoomStep(let larger)?:
                 self.link.send(.zoomStep(larger))
                 self.gestureStatus("已发送分级缩放")
@@ -154,6 +172,13 @@ final class Input {
         if !frames.isEmpty && frames != screens { screens = frames }
     }
     var layoutReceived: (Int, Double) -> Void = { _, _ in }
+    var hardwareReceived: ([String]) -> Void = { _ in }
+    // Synthetic gestures are posted at the session level except on the lock screen.
+    var screenLocked = false
+    // The local pointer is pressed against the seam toward the other Mac.
+    func atSeam(_ point: CGPoint, dx: Double, dy: Double) -> Bool {
+        edges && Crossing.exitScreen(at: point, dx: dx, dy: dy, edge: edge, screens: screens) != nil
+    }
     func start(mini: Bool) -> Bool {
         stop()
         route = Routing(mini: mini)
@@ -330,7 +355,12 @@ final class Input {
         }
         if type == Gestures.touch || type == Gestures.dock {
             guard route.pointerAway, gesturesEnabled else { return false }
-            if type == Gestures.dock { return hasReader && ProcessInfo.processInfo.systemUptime < touchUntil }
+            if type == Gestures.dock {
+                guard let data = Gestures.dockData(event, mirrored: reversed) else { return false }
+                if field(Gestures.phase) == 1 { gestureStatus("正在发送跟手手势") }
+                dockForwarded = ProcessInfo.processInfo.systemUptime
+                return link.send(.dock(data))
+            }
             if field(Gestures.subtype) == 8 {
                 if stepZoom && hasReader { return true }
                 let amount = event.getDoubleValueField(Gestures.amount)
@@ -401,8 +431,9 @@ final class Input {
             if route.pointerAway && ProcessInfo.processInfo.systemUptime < touchUntil { return true }
             return route.pointerAway && link.send(.scroll(wheelFields.map { field($0) }, flags))
         default:
-            let dx = Int(field(.mouseEventDeltaX))
-            let dy = Int(field(.mouseEventDeltaY))
+            // The double fields keep the fractional trackpad displacement the integer fields round away.
+            let dx = event.getDoubleValueField(.mouseEventDeltaX)
+            let dy = event.getDoubleValueField(.mouseEventDeltaY)
             if route.pointerAway { return link.send(.move(dx, dy, flags)) }
             let pos = event.location
             cursor = pos
@@ -419,14 +450,18 @@ final class Input {
         }
     }
 
-    private func post(_ e: CGEvent?, _ flags: UInt64) {
+    // Keys, buttons, motion and scrolling enter at the HID level, exactly where a
+    // local keyboard and mouse would. The window server then tracks held modifiers
+    // (Command-drag of menu bar items), shake-to-locate sees the motion, and the
+    // login window receives typing. Our own tap recognizes the tag and lets them pass.
+    private func post(_ e: CGEvent?, _ flags: UInt64, gesture: Bool = false) {
         guard let e else { return }
         e.flags = CGEventFlags(rawValue: flags)
         e.setIntegerValueField(.eventSourceUserData, value: tag)
         #if TESTING
             recorded.append(e)
         #else
-            e.post(tap: .cgSessionEventTap)
+            e.post(tap: gesture && !screenLocked ? .cgSessionEventTap : .cghidEventTap)
         #endif
     }
     private func key(_ code: UInt16, _ down: Bool, _ modifier: Bool, _ repeated: Bool, _ flags: UInt64) {
@@ -445,13 +480,19 @@ final class Input {
     }
     private func releasePointer() {
         if magnifying {
-            post(Gestures.magnify(0, 8, at: position), 0)
+            post(Gestures.magnify(0, 8, at: position), 0, gesture: true)
             magnifying = false
         }
         if rotating {
-            post(Gestures.rotate(0, 8, at: position), 0)
+            post(Gestures.rotate(0, 8, at: position), 0, gesture: true)
             rotating = false
         }
+        // Never leave Mission Control or a Space half dragged.
+        if let openSwipe {
+            post(Gestures.dockSwipe(openSwipe, at: position, phase: 8), 0, gesture: true)
+            self.openSwipe = nil
+        }
+        shake.reset()
         for b in inboundButtons { button(b, false, 1, 0) }
         inboundButtons.removeAll()
         returnPending = false
@@ -482,10 +523,10 @@ final class Input {
             CGWarpMouseCursorPosition(p)
         #endif
     }
-    private func move(_ dx: Int, _ dy: Int, _ flags: UInt64) {
+    private func move(_ dx: Double, _ dy: Double, _ flags: UInt64) {
         let old = position
         let rect = screens.first { $0.contains(old) } ?? main
-        var p = CGPoint(x: old.x + Double(dx), y: old.y + Double(dy))
+        var p = CGPoint(x: old.x + dx, y: old.y + dy)
         if !screens.contains(where: { $0.contains(p) }) {
             p.x = min(rect.maxX - 1, max(rect.minX, p.x))
             p.y = min(rect.maxY - 1, max(rect.minY, p.y))
@@ -506,9 +547,10 @@ final class Input {
         let e = CGEvent(
             mouseEventSource: source, mouseType: type, mouseCursorPosition: p,
             mouseButton: CGMouseButton(rawValue: UInt32(b ?? 0)) ?? .left)
-        e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx))
-        e?.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy))
+        e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx.rounded()))
+        e?.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy.rounded()))
         post(e, flags)
+        shake.feed(dx: dx, dy: dy)
     }
     private func chord(_ code: UInt16, control: Bool, command: Bool) {
         var flags: UInt64 = 0
@@ -571,6 +613,10 @@ final class Input {
             }
         }
         switch p {
+        case .enter, .move, .button, .key, .scroll: Wake.displayActivity()
+        default: break
+        }
+        switch p {
         case .swipe(let direction):
             switch direction {
             case .left: action(124)
@@ -580,6 +626,7 @@ final class Input {
             }
         case .gesture(let gesture): perform(gesture)
         case .layout(let edge, let stamp): layoutReceived(edge, stamp)
+        case .hardware(let list): hardwareReceived(list)
         case .media(let code, let down, let repeated) where MediaKey.forwarded.contains(code):
             guard let event = MediaKey.make(code, down: down, repeated: repeated) else { return }
             event.setIntegerValueField(.eventSourceUserData, value: tag)
@@ -590,16 +637,21 @@ final class Input {
                 event.post(tap: .cghidEventTap)
             #endif
         case .zoomStep(let larger): action(larger ? 24 : 27, command: true)
+        case .dock(let data):
+            guard let event = Gestures.dockSwipe(data, at: position) else { return }
+            let phase = event.getIntegerValueField(Gestures.phase)
+            openSwipe = phase == 1 || phase == 2 ? data : nil
+            post(event, 0, gesture: true)
         case .rotate(let degrees, let phase):
             guard let event = Gestures.rotate(degrees, phase, at: position) else { return }
-            if phase == 2 && !rotating { post(Gestures.rotate(0, 1, at: position), 0) }
+            if phase == 2 && !rotating { post(Gestures.rotate(0, 1, at: position), 0, gesture: true) }
             rotating = phase == 1 || phase == 2
-            post(event, 0)
+            post(event, 0, gesture: true)
         case .magnify(let delta, let phase):
             guard let event = Gestures.magnify(delta, phase, at: position) else { return }
-            if phase == 2 && !magnifying { post(Gestures.magnify(0, 1, at: position), 0) }
+            if phase == 2 && !magnifying { post(Gestures.magnify(0, 1, at: position), 0, gesture: true) }
             magnifying = phase == 1 || phase == 2
-            post(event, 0)
+            post(event, 0, gesture: true)
         case .focus(let dest, let seq):
             route.focus(dest, seq)
             updated()
@@ -609,7 +661,7 @@ final class Input {
         case .button(let b, let down, let count, let flags) where (0...31).contains(b):
             if down { inboundButtons.insert(b) } else { inboundButtons.remove(b) }
             button(b, down, count, flags)
-        case .move(let dx, let dy, let flags) where (-32768...32768).contains(dx) && (-32768...32768).contains(dy):
+        case .move(let dx, let dy, let flags) where dx.isFinite && dy.isFinite && abs(dx) <= 32768 && abs(dy) <= 32768:
             move(dx, dy, flags)
         case .scroll(let values, let flags) where values.count == wheelFields.count:
             let e = CGEvent(

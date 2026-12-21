@@ -277,6 +277,48 @@ receiver.receive(.stopPointer)
 receiver.receive(.enter(0, 0.5))
 receiver.receive(.move(1, 0, 0))
 expect(receiver.recorded.last?.type == .mouseMoved, "fresh pointer session works")
+var shakeDetector = ShakeDetector()
+expect(!(0..<20).map { shakeDetector.feed(dx: 2, dy: $0 % 2 == 0 ? 1 : -1, time: Double($0) * 0.01) }.contains(true), "slow wiggle is not a shake")
+var casual = false
+// Ordinary repositioning: 120-point strokes back and forth at 600 points per second.
+for i in 0..<40 { casual = shakeDetector.feed(dx: (i / 10) % 2 == 0 ? 12 : -12, dy: 0, time: 1 + Double(i) * 0.02) || casual }
+expect(!casual, "casual back and forth is not a shake")
+var shaken = false
+// A real shake: 100-point strokes at 2500 points per second.
+for i in 0..<30 { shaken = shakeDetector.feed(dx: (i / 4) % 2 == 0 ? 25 : -25, dy: 0, time: 2 + Double(i) * 0.01) || shaken }
+expect(shaken, "vigorous shake enlarges the pointer")
+expect(!shakeDetector.feed(dx: 1, dy: 0, time: 3), "shake expires")
+if let swipe = CGEvent(source: nil) {
+    swipe.type = Gestures.dock
+    swipe.setIntegerValueField(Gestures.subtype, value: 23)
+    swipe.setIntegerValueField(Gestures.phase, value: 2)
+    swipe.setIntegerValueField(Gestures.swipeMotion, value: 1)
+    swipe.setDoubleValueField(Gestures.swipeProgress, value: 0.4)
+    let before = receiver.recorded.count
+    receiver.receive(.dock(Gestures.dockData(swipe, mirrored: true)!))
+    let posted = receiver.recorded.last
+    expect(receiver.recorded.count == before + 1 && posted?.type == Gestures.dock
+        && abs((posted?.getDoubleValueField(Gestures.swipeProgress) ?? 0) + 0.4) < 1e-6, "dock swipe frame replayed and mirrored")
+    receiver.receive(.stopPointer)
+    expect(receiver.recorded.last?.type == Gestures.dock && receiver.recorded.last?.getIntegerValueField(Gestures.phase) == 8,
+        "open swipe cancelled when the pointer leaves")
+    let count = receiver.recorded.count
+    receiver.receive(.dock(Data("not an event".utf8)))
+    expect(receiver.recorded.count == count, "malformed dock frame ignored")
+    receiver.receive(.enter(0, 0.5))
+}
+let middle = CGDisplayBounds(CGMainDisplayID())
+let here = receiver.testPosition ?? CGEvent(source: nil)?.location ?? .zero
+// Move toward the middle of the main display so no screen edge clamps the result.
+let sx: Double = here.x < middle.midX ? 1 : -1, sy: Double = here.y < middle.midY ? 1 : -1
+receiver.receive(.move(sx, sy, 0))
+let beforeFraction = receiver.testPosition ?? .zero
+receiver.receive(.move(0.25 * sx, 0.5 * sy, 0))
+receiver.receive(.move(0.25 * sx, 0.5 * sy, 0))
+expect(
+    receiver.testPosition.map { abs($0.x - beforeFraction.x - 0.5 * sx) < 1e-9 && abs($0.y - beforeFraction.y - sy) < 1e-9 } == true
+        && receiver.recorded.last?.getIntegerValueField(.mouseEventDeltaY) == Int64(sy),
+    "sub-pixel motion accumulates")
 expect(sender.simulate(press) && wait { receiver.recorded.last?.type == .keyDown }, "hold before protection")
 sender.secureInput = true
 sender.checkHealth()
@@ -454,6 +496,14 @@ dest.layoutReceived = { layouts.append(($0, $1)) }
 b.send(.layout(PeerEdge.top.rawValue, 12.5))
 expect(wait { layouts.count == 1 } && layouts[0].0 == -2 && layouts[0].1 == 12.5, "placement reaches the peer")
 expect(PeerEdge(rawValue: -layouts[0].0) == .bottom, "peer mirrors top as bottom")
+var hardware = [[String]]()
+dest.hardwareReceived = { hardware.append($0) }
+b.send(.hardware(["d0:11:e5:83:13:a4"]))
+expect(wait { hardware.count == 1 } && hardware[0] == ["d0:11:e5:83:13:a4"], "hardware addresses reach the peer")
+let magic = Wake.magicPacket("d0:11:e5:83:13:a4") ?? []
+expect(magic.count == 102 && magic.prefix(6).allSatisfy { $0 == 0xFF } && magic[6] == 0xD0 && magic[101] == 0xA4, "magic packet layout")
+expect(Wake.magicPacket("bad") == nil && Wake.magicPacket("00:11:22:33:44") == nil, "malformed addresses are rejected")
+expect(!Wake.localHardware().isEmpty, "this Mac reports a hardware address")
 let volumeUp = MediaKey.make(0, down: true, repeated: false)!
 let volumeUpRelease = MediaKey.make(0, down: false, repeated: false)!
 expect(MediaKey.decode(volumeUp)! == (0, true, false) && MediaKey.decode(volumeUpRelease)!.down == false, "media key codec")
@@ -487,6 +537,14 @@ expect(
     wait { motion == Array(repeating: .releaseKeys, count: 5) + [.move(100, -100, 0)] },
     "ACK resumes coalesced motion")
 expect(wait { b.confirmed }, "pending displacement acknowledged")
+motion.removeAll()
+motion.removeAll()
+for _ in 0..<5 { b.send(.releaseKeys) }
+for _ in 0..<8 { b.send(.move(0.125, -0.25, 0)) }
+expect(
+    wait { motion == Array(repeating: .releaseKeys, count: 5) + [.move(1, -2, 0)] },
+    "fractional motion is not truncated while coalescing")
+expect(wait { b.confirmed }, "fractional displacement acknowledged")
 motion.removeAll()
 for _ in 0..<5 { b.send(.releaseKeys) }
 b.send(.move(5, -1, 0))

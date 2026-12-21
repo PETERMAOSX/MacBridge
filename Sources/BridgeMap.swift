@@ -5,7 +5,7 @@ import SwiftUI
 // and switch, where this Mac's input goes. The chip on the link opens channel details.
 
 enum ChannelState {
-    case off, idle, working, ready, sending, parallel
+    case off, idle, working, standby, ready, sending, parallel
 
     init(_ info: String, enabled: Bool, running: Bool) {
         if !enabled {
@@ -18,6 +18,8 @@ enum ChannelState {
             self = .parallel
         } else if info.hasPrefix("已连接") {
             self = .ready
+        } else if info.hasPrefix("待命") {
+            self = .standby
         } else {
             self = .working
         }
@@ -27,7 +29,7 @@ enum ChannelState {
         case .sending: return .accentColor
         case .ready, .parallel: return .green
         case .working: return .orange
-        case .off, .idle: return .secondary
+        case .off, .idle, .standby: return .secondary
         }
     }
     var word: String {
@@ -36,6 +38,7 @@ enum ChannelState {
         case .parallel: return "并行发送"
         case .ready: return "备用"
         case .working: return "连接中"
+        case .standby: return "待命"
         case .idle: return "未开始"
         case .off: return "未启用"
         }

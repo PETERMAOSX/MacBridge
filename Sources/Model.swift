@@ -3,29 +3,56 @@ import ServiceManagement
 import Security
 import SwiftUI
 
+// The pairing code lives in a file only this user can read. The login keychain
+// ties access to each build's code hash when there is no Apple team ID, so every
+// update asked for the login password again. The keychain copy is read once to
+// migrate, then removed.
 enum Vault {
     private static let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "local.MacBridge.pair.v1", kSecAttrAccount as String: "trusted-peer",
     ]
+    private static var folder: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/MacBridge", isDirectory: true)
+    }
+    private static var file: URL { folder.appendingPathComponent("pairing.key") }
     static func load() -> PairKey? {
+        if let data = try? Data(contentsOf: file) {
+            return String(data: data, encoding: .utf8).flatMap { PairKey($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
         var q = query
         q[kSecReturnData as String] = true
         var item: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
-            let data = item as? Data, let code = String(data: data, encoding: .utf8)
+            let data = item as? Data, let code = String(data: data, encoding: .utf8), let key = PairKey(code)
         else { return nil }
-        return PairKey(code)
+        if write(key) { SecItemDelete(query as CFDictionary) }
+        return key
     }
-    static func save(_ key: PairKey) -> Bool {
-        var q = query
-        q[kSecValueData as String] = Data(key.code.utf8)
-        q[kSecAttrLabel as String] = "MacBridge 双向控制配对" as String
-        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    static func save(_ key: PairKey) -> Bool { write(key) }
+    private static func write(_ key: PairKey) -> Bool {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let temp = folder.appendingPathComponent(".pairing.\(UUID().uuidString)")
+            guard fm.createFile(atPath: temp.path, contents: Data(key.code.utf8), attributes: [.posixPermissions: 0o600])
+            else { return false }
+            if fm.fileExists(atPath: file.path) {
+                _ = try fm.replaceItemAt(file, withItemAt: temp)
+            } else {
+                try fm.moveItem(at: temp, to: file)
+            }
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            return true
+        } catch {
+            return false
+        }
     }
     static func remove() -> Bool {
         let result = SecItemDelete(query as CFDictionary)
-        return result == errSecSuccess || result == errSecItemNotFound
+        let fileGone = (try? FileManager.default.removeItem(at: file)) != nil || !FileManager.default.fileExists(atPath: file.path)
+        return fileGone && (result == errSecSuccess || result == errSecItemNotFound)
     }
 }
 
@@ -172,6 +199,43 @@ final class Model: ObservableObject {
         }
     }
     private var heldByUser = false
+    // Keep this Mac out of idle system sleep while connected, so the other Mac can wake
+    // its display. The display itself still sleeps on schedule.
+    @Published var stayAwake = UserDefaults.standard.object(forKey: "stayAwake") as? Bool ?? true {
+        didSet {
+            defaults.set(stayAwake, forKey: "stayAwake")
+            if online { holdActivity() }
+        }
+    }
+    private func holdActivity() {
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: stayAwake ? .userInitiated : .userInitiatedAllowingIdleSystemSleep,
+            reason: "MacBridge 正在共享键盘与指针")
+    }
+    // The other Mac's hardware addresses, learned while connected, for Wake-on-LAN.
+    @Published private(set) var peerHardware = UserDefaults.standard.stringArray(forKey: "peerHardware") ?? []
+    private var lastWake = Date.distantPast
+    var canWakePeer: Bool { running && saved && !online && !peerHardware.isEmpty }
+    func wakePeer() {
+        guard canWakePeer else { return }
+        lastWake = Date()
+        Wake.send(to: peerHardware)
+        message = "已向 \(peer) 发送唤醒信号"
+    }
+    // Pushing the pointer at the seam while the other Mac is unreachable wakes it.
+    private func pushed(_ event: CGEvent) {
+        guard canWakePeer, edges, Date().timeIntervalSince(lastWake) > 8 else { return }
+        let dx = event.getDoubleValueField(.mouseEventDeltaX)
+        let dy = event.getDoubleValueField(.mouseEventDeltaY)
+        guard input.atSeam(event.location, dx: dx, dy: dy) else { return }
+        wakePeer()
+        if crossHints {
+            hint.show(
+                at: event.location, edge: edge.rawValue, leftName: local, rightName: peer,
+                towardRight: edge.positive, arriving: false)
+        }
+    }
     func userPause() {
         heldByUser = true
         pause()
@@ -220,7 +284,19 @@ final class Model: ObservableObject {
         input.edges = edges
         input.edge = edge
         input.layoutReceived = { [weak self] edge, stamp in self?.adoptLayout(edge, stamp) }
-        link.directStatus = { [weak self] in self?.directInfo = $0 }
+        input.hardwareReceived = { [weak self] list in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let valid = Array(list.filter { Wake.magicPacket($0) != nil }.prefix(8))
+                guard !valid.isEmpty, valid != self.peerHardware else { return }
+                self.peerHardware = valid
+                self.defaults.set(valid, forKey: "peerHardware")
+            }
+        }
+        NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+            if let cg = event.cgEvent { self?.pushed(cg) }
+        }
+        link.directStatus = { [weak self] in if self?.directInfo != $0 { self?.directInfo = $0 } }
         link.lanStatus = { [weak self] in self?.lanInfo = $0 }
         link.radioStatus = { [weak self] in self?.radioInfo = $0 }
         input.gestureStatus = { [weak self] in self?.gestureInfo = $0 }
@@ -261,9 +337,9 @@ final class Model: ObservableObject {
                     self.message = "无法接管输入，请检查权限后重启应用"
                     return
                 }
-                self.activity = ProcessInfo.processInfo.beginActivity(
-                    options: .userInitiatedAllowingIdleSystemSleep, reason: "MacBridge 正在共享键盘与指针")
+                self.holdActivity()
                 self.input.refreshScreens()
+                self.link.send(.hardware(Wake.localHardware()))
                 self.link.send(.layout(self.edge.rawValue, self.edgeStamp))
             } else {
                 self.input.stop()
@@ -330,15 +406,16 @@ final class Model: ObservableObject {
         if autoConnect, !running, !heldByUser, saved, canStart { start() }
         guard running, let secret else { return }
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-        let blocked =
-            locked || asleep || inactive || session?["CGSSessionScreenIsLocked"] as? Bool == true
-            || session?["kCGSSessionOnConsoleKey"] as? Bool == false
+        // The lock screen no longer pauses sharing: the other Mac can wake this one and
+        // type the password. System sleep and fast user switching still do.
+        input.screenLocked = locked || session?["CGSSessionScreenIsLocked"] as? Bool == true
+        let blocked = asleep || inactive || session?["kCGSSessionOnConsoleKey"] as? Bool == false
         if blocked || !a || !m {
             if networking {
                 link.stop()
                 networking = false
             }
-            message = blocked ? "屏幕锁定、休眠或用户切换期间暂停" : "等待授权"
+            message = blocked ? "休眠或切换用户期间暂停" : "等待授权"
         } else if !networking {
             networking = true
             link.start(

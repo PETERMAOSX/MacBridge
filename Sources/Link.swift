@@ -56,11 +56,16 @@ enum Packet: Codable, Equatable {
     case media(Int, Bool, Bool)
     // Peer placement (PeerEdge raw value as seen by the sender) and when it was chosen.
     case layout(Int, Double)
+    // The sender's Ethernet and Wi-Fi hardware addresses, for Wake-on-LAN.
+    case hardware([String])
     case zoomStep(Bool)
     case magnify(Double, Int64)
+    // One frame of a system dock swipe, serialized, so the other Mac follows the fingers.
+    case dock(Data)
     case focus(Bool, UInt64)
     case key(UInt16, Bool, Bool, Bool, UInt64)
-    case move(Int, Int, UInt64)
+    // Sub-pixel pointer displacement, so slow trackpad motion is not truncated.
+    case move(Double, Double, UInt64)
     case button(Int, Bool, Int, UInt64)
     case scroll([Int64], UInt64)
     case enter(Int, Double)
@@ -186,7 +191,12 @@ final class Link {
     private var server = false
     private var host = ""
     private var resetting = false
-    private var queuedMotion: (x: Int, y: Int, flags: UInt64)?
+    // Peer-to-peer Wi-Fi (AWDL) makes the Wi-Fi radio hop between channels,
+    // which adds 20 to 370 ms of jitter to the regular network. It is only a
+    // standby for when the local network fails, and is released once it recovers.
+    private var lanHealthySince: Double?
+    private var lanFailingSince: Double?
+    private var queuedMotion: (x: Double, y: Double, flags: UInt64)?
     private var motionTask: DispatchWorkItem?
     private var lastMotion = 0.0
     private static let wireEncoder = JSONEncoder()
@@ -276,6 +286,8 @@ final class Link {
         stopRadio()
         direct.close()
         direct.retry = now + 0.5
+        lanHealthySince = nil
+        lanFailingSince = nil
         lan.close()
         ble.close()
         lan.retry = now + 0.25
@@ -322,13 +334,33 @@ final class Link {
     // Discover a second Bonjour endpoint. A regular Wi-Fi route to the same
     // service is not a direct connection and must never occupy this lane.
     private func directTick(_ key: PairKey) {
-        guard transport == .auto, now >= direct.retry, direct.socket == nil else { return }
+        guard transport == .auto else { return }
         #if TESTING
             if disableDirect { return }
+            let standby = !server && !forceDirect
+        #else
+            let standby = !server
         #endif
+        // The Mac that connects decides whether the peer-to-peer lane exists.
+        if standby {
+            if let since = lanHealthySince, now - since > (direct.socket == nil ? 0 : 15) {
+                if direct.socket != nil { disconnect(direct, "待命 · 局域网正常") }
+                if let b = browser {
+                    b.cancel()
+                    browser = nil
+                    note(direct, "待命 · 局域网正常")
+                }
+                return
+            }
+            guard direct.socket != nil || now - (lanFailingSince ?? now) >= 1.5 else { return }
+        }
+        guard now >= direct.retry, direct.socket == nil else { return }
         let name = key.service + "-Direct"
         if server {
-            guard advertiser == nil else { return }
+            guard advertiser == nil else {
+                if lanHealthySince != nil { note(direct, "待命 · 局域网正常") }
+                return
+            }
             do {
                 let l = try NWListener(using: key.parameters(direct: true))
                 advertiser = l
@@ -493,6 +525,13 @@ final class Link {
             }
         }
         choose()
+        if lan.online && !lan.expired(now) {
+            lanFailingSince = nil
+            if lanHealthySince == nil { lanHealthySince = now }
+        } else {
+            lanHealthySince = nil
+            if lanFailingSince == nil { lanFailingSince = now }
+        }
         directTick(key)
         radioTick(key)
         guard transport != .bluetooth, lan.socket == nil, now >= lan.retry else { return }
@@ -559,7 +598,7 @@ final class Link {
                     return
                 }
                 self.read(c, path)
-                self.control(.hello(5, self.session), path)
+                self.control(.hello(7, self.session), path)
             case .waiting(.tls): self.disconnect(path, "验证失败，请核对两端配对码")
             case .waiting(.posix(.ECONNREFUSED)): self.disconnect(path, "对端暂未启动，正在重试")
             case .waiting(let e):
@@ -690,7 +729,7 @@ final class Link {
     private func handle(_ frame: Frame, _ path: Lane) {
         if !path.online {
             switch frame {
-            case .hello(5, let peer) where path.peer == nil && (active == nil || active?.peer == peer):
+            case .hello(7, let peer) where path.peer == nil && (active == nil || active?.peer == peer):
                 path.peer = peer
                 control(.confirm(peer), path)
             case .confirm(session) where path.peer != nil:
@@ -769,6 +808,7 @@ final class Link {
             direct.retry = now + duration
         }
         var disableDirect = false
+        var forceDirect = false
         var directSample: (Double) -> Void = { _ in }
         var directOnline: Bool { direct.online }
         func simulateQueueFull() { active?.pending = 256 }

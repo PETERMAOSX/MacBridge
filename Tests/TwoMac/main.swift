@@ -10,13 +10,14 @@ let mode = CommandLine.arguments[2]
 let host = CommandLine.arguments.count > 3 ? CommandLine.arguments[3] : ""
 let key = PairKey(readLine()!)!
 let link = Link()
+link.forceDirect = mode.hasPrefix("tri")
 var input = Input(link)
 let began = Date()
 var samples = [Double]()
 var messages = 0
 var linked = false
 var success = false
-var sequence = 0
+var sentMotion = 0
 var delivered = 0
 var remoteComplete = false
 var burst: Timer?
@@ -150,7 +151,7 @@ if mode == "auto" || mode == "dual" || tri || steady {
         case 1: return .key(12, true, false, false, 0)
         case 2: return .key(12, false, false, false, 0)
         case 3: return .button(0, true, 1, 0)
-        case 4: return .move(index, -index, 0)
+        case 4: return .move(Double(index), -Double(index), 0)
         case 5: return .button(0, false, 1, 0)
         case 6: return .swipe(.left)
         default: return .magnify(0.03, 2)
@@ -302,33 +303,33 @@ link.changed = { connected in
     for p in payload { link.send(p) }
     if loading {
         burst = Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { timer in
-            if stress && server && sequence == batch / 2 && link.dual {
+            if stress && server && sentMotion == batch / 2 && link.dual {
                 testedCut = true
                 logLine("force BLE during motion")
                 link.cutLAN(3)
             }
             for _ in 0..<(stress ? 8 : 1) {
-                sequence += 1
+                sentMotion += 1
                 link.send(.move(1, -1, 0))
             }
-            if sequence == batch { timer.invalidate() }
+            if sentMotion == batch { timer.invalidate() }
         }
     }
 }
 link.received = { p in
     if loading, messages == payload.count {
-        if p == .releaseKeys && sequence == batch {
+        if p == .releaseKeys && sentMotion == batch {
             remoteComplete = true
             return
         }
-        guard case .move(let dx, let dy, 0) = p, dx > 0, dx == -dy else {
+        guard case .move(let dx, let dy, 0) = p, dx > 0, dx == -dy, let steps = Int(exactly: dx) else {
             logLine("ordering failure")
             exit(6)
         }
         if motionFrames > 0 { gaps.append(Date().timeIntervalSince(lastReceive) * 1000) }
         lastReceive = Date()
         motionFrames += 1
-        delivered += dx
+        delivered += steps
         if delivered == batch { link.send(.releaseKeys) }
         return
     }
@@ -385,7 +386,7 @@ if !sorted.isEmpty {
             format: "RTT n=%d median=%.2fms p95=%.2fms max=%.2fms", sorted.count, sorted[sorted.count / 2],
             sorted[(sorted.count - 1) * 95 / 100], sorted.last!))
 }
-if loading { logLine("sent=\(sequence) received=\(delivered) frames=\(motionFrames) ACK=\(remoteComplete)") }
+if loading { logLine("sent=\(sentMotion) received=\(delivered) frames=\(motionFrames) ACK=\(remoteComplete)") }
 let ok =
     (mode != "cycle" || cycles == 6) && (!loading || (remoteComplete && delivered == batch)) && success
     && (!stress || !server || testedCut) && samples.count >= 8

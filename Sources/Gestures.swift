@@ -271,6 +271,39 @@ enum Gestures {
         event.setIntegerValueField(Self.phase, value: phase)
         return event
     }
+    // Dock swipes (type 30: Mission Control, App Exposé, Spaces, Launchpad) carry
+    // private state beyond the public fields, so they travel as the window server's
+    // own serialization. The receiver accepts nothing but this event type, and
+    // restamps it with its own clocks: the Dock ignores swipes without timestamps.
+    static let swipeMotion = CGEventField(rawValue: 123)!
+    static let swipeProgress = CGEventField(rawValue: 124)!
+    static let swipeFloatProgress = CGEventField(rawValue: 135)!
+    private static let swipeMirrored: [UInt32] = [124, 125, 129, 130]
+    // The sender's serialization. A mirrored horizontal swipe moves through Spaces the other way.
+    static func dockData(_ source: CGEvent, mirrored: Bool) -> Data? {
+        guard mirrored, source.getIntegerValueField(swipeMotion) == 1 else { return source.data as Data? }
+        guard let event = source.copy() else { return nil }
+        for raw in swipeMirrored {
+            let field = CGEventField(rawValue: raw)!
+            event.setDoubleValueField(field, value: -event.getDoubleValueField(field))
+        }
+        let progress = Float(event.getDoubleValueField(swipeProgress))
+        event.setIntegerValueField(swipeFloatProgress, value: Int64(progress.bitPattern))
+        return event.data as Data?
+    }
+    static func dockSwipe(_ data: Data, at point: CGPoint, phase override: Int64? = nil) -> CGEvent? {
+        guard data.count <= 2048, let event = CGEvent(withDataAllocator: nil, data: data as CFData),
+            event.type == dock, [1, 2, 4, 8].contains(event.getIntegerValueField(phase))
+        else { return nil }
+        if let override {
+            event.setIntegerValueField(phase, value: override)
+            event.setIntegerValueField(CGEventField(rawValue: 134)!, value: override)
+        }
+        event.location = point
+        event.setIntegerValueField(CGEventField(rawValue: 58)!, value: Int64(clamping: DispatchTime.now().uptimeNanoseconds))
+        event.setIntegerValueField(CGEventField(rawValue: 169)!, value: Int64(clamping: mach_absolute_time()))
+        return event
+    }
     static let rotation = CGEventField(rawValue: 114)!
     static func rotate(_ degrees: Double, _ phase: Int64, at point: CGPoint) -> CGEvent? {
         guard degrees.isFinite, abs(degrees) <= 90, [1, 2, 4, 8].contains(phase), let event = CGEvent(source: nil)
