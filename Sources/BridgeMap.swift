@@ -64,7 +64,7 @@ struct BridgeMap: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 0) {
-                if model.right {
+                if model.edge.positive {
                     tile(local: true)
                     bridge(towardRight: true)
                     tile(local: false)
@@ -110,7 +110,7 @@ struct BridgeMap: View {
             .frame(width: 64, height: 54)
             .accessibilityHidden(true)
             VStack(spacing: 1) {
-                Text(name).font(.headline)
+                Text(model.edge.vertical ? (name + " · " + ((local != model.edge.positive) ? "下" : "上")) : name).font(.headline)
                 Text(local ? "本机" : model.online ? "对端 · 已连接" : "对端 · 未连接")
                     .font(.caption).foregroundStyle(.secondary)
             }

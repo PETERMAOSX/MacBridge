@@ -134,7 +134,7 @@ final class CrossingHint {
     }
     private var live: [NSPanel] = []
 
-    // edge: -1 left, 1 right, 0 shortcut. leftName/rightName follow the physical layout.
+    // Vertical arrivals show the source first and destination second.
     func show(at point: CGPoint, edge: Int, leftName: String, rightName: String, towardRight: Bool, arriving: Bool) {
         let p = appKit(point)
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) }) ?? NSScreen.main
@@ -143,13 +143,13 @@ final class CrossingHint {
         let size = NSSize(width: 340, height: 220)
         var frame = NSRect(origin: .zero, size: size)
         switch edge {
-        case ..<0: frame.origin.x = area.minX
-        case 1...: frame.origin.x = area.maxX - size.width
+        case -1: frame.origin.x = area.minX
+        case 1: frame.origin.x = area.maxX - size.width
         default: frame.origin.x = min(max(p.x - size.width / 2, area.minX), area.maxX - size.width)
         }
         frame.origin.y = min(max(p.y - size.height / 2, area.minY), area.maxY - size.height)
         // Keep the glow centred on the crossing point even near the top or bottom.
-        let offset = (p.y - frame.midY)
+        let offset = abs(edge) == 2 ? frame.midX - p.x : p.y - frame.midY
         let state = State()
         let panel = overlayPanel(frame)
         panel.contentView = NSHostingView(
@@ -209,11 +209,11 @@ final class CrossingHint {
 
         private var label: some View {
             HStack(spacing: 7) {
-                Text(left).foregroundStyle(towardRight ? .secondary : .primary)
-                Image(systemName: towardRight ? "arrow.right" : "arrow.left")
+                Text(left).foregroundStyle(abs(edge) == 2 || towardRight ? .secondary : .primary)
+                Image(systemName: abs(edge) == 2 ? (towardRight ? "arrow.down" : "arrow.up") : (towardRight ? "arrow.right" : "arrow.left"))
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(Color.accentColor)
-                Text(right).foregroundStyle(towardRight ? .primary : .secondary)
+                Text(right).foregroundStyle(abs(edge) == 2 || towardRight ? .primary : .secondary)
             }
             .font(.system(size: 12, weight: .medium))
             .lineLimit(1)
@@ -223,12 +223,22 @@ final class CrossingHint {
             .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
             .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
             .opacity(state.shown ? 1 : 0)
-            .offset(x: reduceMotion || state.shown ? 0 : (towardRight ? -10 : 10))
+            .offset(x: abs(edge) == 2 ? 0 : slide, y: abs(edge) == 2 ? slide : 0)
+        }
+
+        private var slide: CGFloat {
+            reduceMotion || state.shown ? 0 : (towardRight ? -10 : 10)
         }
 
         var body: some View {
             Group {
-                if edge < 0 {
+                if abs(edge) == 2 {
+                    ZStack {
+                        glow.rotationEffect(.degrees(90)).frame(width: 190, height: 14).offset(x: offset)
+                        if arriving { label.offset(y: edge < 0 ? 40 : -40) }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge < 0 ? .top : .bottom)
+                } else if edge < 0 {
                     HStack(spacing: 10) {
                         glow.frame(width: 14)
                         if arriving { label }
@@ -244,7 +254,7 @@ final class CrossingHint {
                     label.frame(maxWidth: .infinity)
                 }
             }
-            .offset(y: offset)
+            .offset(y: abs(edge) == 2 ? 0 : offset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityHidden(true)
         }

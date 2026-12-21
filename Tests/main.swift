@@ -168,8 +168,31 @@ sourceMac.prepare(mini: true)
 otherMac.prepare(mini: false)
 a.received = sourceMac.receive
 b.received = otherMac.receive
-sourceMac.right = false
-otherMac.right = true
+for edge in [PeerEdge.top, .bottom, .right] {
+    let sign = edge.positive ? 1 : -1
+    let exit = edge.vertical ? CGPoint(x: 670, y: sign > 0 ? home.maxY : 0) : CGPoint(x: home.maxX, y: 321)
+    let neighbor = home.offsetBy(dx: edge.vertical ? 0 : home.width, dy: edge.vertical ? CGFloat(sign) * home.height : 0)
+    let event = motion(exit.x, edge.vertical ? 0 : sign, edge.vertical ? sign : 0)
+    event.location = exit
+    sourceMac.edge = edge
+    sourceMac.testScreens([home, neighbor])
+    otherMac.testScreens([remote])
+    expect(!sourceMac.simulate(event), "internal seam stays local")
+    sourceMac.testScreens([home])
+    expect(sourceMac.simulate(event), "cross outer seam")
+    let expected = edge.vertical
+        ? CGPoint(x: remote.minX + 670 / (home.width - 1) * (remote.width - 1), y: sign > 0 ? remote.minY + 3 : remote.maxY - 4)
+        : CGPoint(x: remote.minX + 3, y: remote.minY + 321 / (home.height - 1) * (remote.height - 1))
+    expect(wait { otherMac.testPosition == expected }, "proportional landing")
+    expect(otherMac.handoffs.last == .arriving(expected, -edge.rawValue), "arrival hint direction")
+    expect(sourceMac.simulate(motion(0, edge.vertical ? 0 : -20, edge.vertical ? -20 * sign : 0)), "reverse motion")
+    expect(wait { !sourceMac.route.pointerAway && otherMac.testPosition == nil }, "complete return")
+    let back = edge.landing(edge.fraction(exit, in: home), in: home)
+    let actual = sourceMac.testPosition ?? .zero
+    expect(hypot(actual.x - back.x, actual.y - back.y) < 0.000001, "return to original display \(actual) vs \(back)")
+}
+sourceMac.edge = .left
+otherMac.edge = .right
 sourceMac.testScreens([home, remote])
 otherMac.testScreens([remote])
 expect(!sourceMac.simulate(motion(0, -20)), "internal display edge stays local")

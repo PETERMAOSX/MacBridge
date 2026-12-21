@@ -36,7 +36,7 @@ private let modifierMasks: [UInt16: UInt64] = [
 ]
 
 // Where the pointer is going, for the cursor veil and the crossing hint.
-// Edge -1 is the left screen edge, 1 the right one, 0 a shortcut transfer.
+// Signed PeerEdge value, or zero for a shortcut transfer.
 enum Handoff: Equatable {
     case leaving(CGPoint, Int)
     case arriving(CGPoint, Int)
@@ -64,7 +64,7 @@ final class Input {
     var gestureMap = GestureMap.current()
     var updated: () -> Void = {}
     var emergency: () -> Void = {}
-    var right = true
+    var edge: PeerEdge = .right
     var edges = true
     var shortcuts = Shortcuts()
     var gesturesEnabled = true { didSet { configureGestures() } }
@@ -263,7 +263,7 @@ final class Input {
         if route.pointerAway {
             // Ignore the previous controller's in-flight motion until its stop arrives.
             if incomingSide != 0 { returnPending = true }
-            outgoingSide = crossing ? (right ? 1 : -1) : 0
+            outgoingSide = crossing ? edge.rawValue : 0
             link.send(.enter(outgoingSide, y))
             announce(.leaving(exit ?? CGEvent(source: nil)?.location ?? .zero, outgoingSide))
         } else {
@@ -397,11 +397,11 @@ final class Input {
             let pos = event.location
             cursor = pos
             if edges, route.canCross, type == .mouseMoved, inboundButtons.isEmpty,
-                let rect = Crossing.exitScreen(at: pos, dx: dx, right: right, screens: screens)
+                let rect = Crossing.exitScreen(at: pos, dx: dx, dy: dy, edge: edge, screens: screens)
             {
                 route.point(true)
                 departureScreen = rect
-                switchPointer(crossing: true, y: Crossing.fraction(pos.y, in: rect), at: pos)
+                switchPointer(crossing: true, y: edge.fraction(pos, in: rect), at: pos)
                 updated()
                 return true
             }
@@ -461,11 +461,11 @@ final class Input {
         e?.setIntegerValueField(.mouseEventButtonNumber, value: Int64(b))
         post(e, flags)
     }
-    private func warp(left: Bool, fraction: Double, returning: CGRect? = nil) {
+    private func warp(edge: PeerEdge, fraction: Double, returning: CGRect? = nil) {
         let frame =
             returning.flatMap { screens.contains($0) ? $0 : nil }
-            ?? screens.sorted { left ? $0.minX < $1.minX : $0.maxX > $1.maxX }.first ?? main
-        let p = Crossing.landing(left: left, fraction: fraction, in: frame)
+            ?? edge.outermost(screens) ?? main
+        let p = edge.landing(fraction, in: frame)
         cursor = p
         #if !TESTING
             CGWarpMouseCursorPosition(p)
@@ -479,11 +479,11 @@ final class Input {
             p.x = min(rect.maxX - 1, max(rect.minX, p.x))
             p.y = min(rect.maxY - 1, max(rect.minY, p.y))
         }
-        if incomingSide != 0, inboundButtons.isEmpty,
-            let exit = Crossing.exitScreen(at: p, dx: dx, right: incomingSide < 0, screens: screens)
+        if let seam = PeerEdge(rawValue: -incomingSide), inboundButtons.isEmpty,
+            let exit = Crossing.exitScreen(at: p, dx: dx, dy: dy, edge: seam, screens: screens)
         {
             returnPending = true
-            link.send(.leave(Crossing.fraction(p.y, in: exit)))
+            link.send(.leave(seam.fraction(p, in: exit)))
             incomingSide = 0
             return
         }
@@ -604,7 +604,7 @@ final class Input {
                 wheel1: Int32(clamping: values[0]), wheel2: Int32(clamping: values[1]), wheel3: 0)
             for (field, value) in zip(wheelFields, values) { e?.setIntegerValueField(field, value: value) }
             post(e, flags)
-        case .enter(let side, let y) where (-1...1).contains(side):
+        case .enter(let side, let y) where (-2...2).contains(side):
             releasePointer()
             // A new transfer from the other Mac supersedes our outbound session.
             // Otherwise the two physical pointing devices can end up swapped.
@@ -613,21 +613,21 @@ final class Input {
                 switchPointer(crossing: false)
                 updated()
             }
-            if side != 0 {
+            if let seam = PeerEdge(rawValue: -side) {
                 incomingSide = side
-                warp(left: side > 0, fraction: y)
-                announce(.arriving(position, side > 0 ? -1 : 1))
+                warp(edge: seam, fraction: y)
+                announce(.arriving(position, -side))
             } else if edges {
                 // A manual transfer keeps the current position but can still return at the seam.
-                incomingSide = right ? -1 : 1
+                incomingSide = -edge.rawValue
             }
         case .leave(let y) where route.pointerAway:
             route.point(false)
-            let left = outgoingSide == 0 ? !right : outgoingSide < 0
-            warp(left: left, fraction: y, returning: departureScreen)
+            let seam = PeerEdge(rawValue: outgoingSide) ?? edge
+            warp(edge: seam, fraction: y, returning: departureScreen)
             let landing = position
             switchPointer(crossing: false)
-            announce(.arriving(landing, left ? -1 : 1))
+            announce(.arriving(landing, seam.rawValue))
             updated()
         case .stopPointer:
             releasePointer()

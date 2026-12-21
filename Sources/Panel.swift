@@ -124,7 +124,7 @@ struct Panel: View {
                 }.pickerStyle(.segmented)
                     .onChange(of: model.mini) { _, mini in
                         model.code = ""
-                        model.right = !mini
+                        model.edge = mini ? .left : .right
                         model.copied = false
                     }
                 if model.mini {
@@ -256,9 +256,8 @@ struct Panel: View {
         }
         Section("跨屏") {
             Toggle("允许指针推过屏幕边缘", isOn: $model.edges)
-            Picker("\(model.peer) 在本机的", selection: $model.right) {
-                Text("左侧").tag(false)
-                Text("右侧").tag(true)
+            Picker("\(model.peer) 在本机的", selection: $model.edge) {
+                ForEach(PeerEdge.allCases, id: \.self) { Text($0.title).tag($0) }
             }.pickerStyle(.segmented).disabled(!model.edges)
             Text(
                 "两台 Mac 请选择相反方向。「仅本机」下暂停跨屏。"

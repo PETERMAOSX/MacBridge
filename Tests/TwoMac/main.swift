@@ -53,7 +53,7 @@ if mode == "cross" || mode == "tricross" {
     var done: Date?
     input.prepare(mini: server)
     input.testScreens([frame])
-    input.right = !server
+    input.edge = server ? .left : .right
     func check(_ ok: Bool, _ message: String) {
         if !ok {
             logLine("FAIL " + message)

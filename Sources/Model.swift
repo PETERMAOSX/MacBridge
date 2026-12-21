@@ -72,9 +72,6 @@ final class Model: ObservableObject {
     private let veil = CursorVeil()
     private let hint = CrossingHint()
     private func handle(_ handoff: Handoff) {
-        // The peer sits on the right when `right` is set; names follow that layout.
-        let leftName = right ? local : peer
-        let rightName = right ? peer : local
         switch handoff {
         case .leaving(let point, let edge):
             veil.engage(at: point, style: cursorStyle)
@@ -83,13 +80,13 @@ final class Model: ObservableObject {
                 hint.show(at: point, edge: 0, leftName: "指针", rightName: peer, towardRight: true, arriving: true)
             } else {
                 hint.show(
-                    at: point, edge: edge, leftName: leftName, rightName: rightName, towardRight: edge > 0,
+                    at: point, edge: edge, leftName: local, rightName: peer, towardRight: edge > 0,
                     arriving: false)
             }
         case .arriving(let point, let edge):
             guard crossHints else { return }
             hint.show(
-                at: point, edge: edge, leftName: leftName, rightName: rightName, towardRight: edge < 0,
+                at: point, edge: edge, leftName: edge == 1 ? local : peer, rightName: edge == 1 ? peer : local, towardRight: edge < 0,
                 arriving: true)
         case .home:
             veil.release()
@@ -126,10 +123,10 @@ final class Model: ObservableObject {
             defaults.set(edges, forKey: "edges")
         }
     }
-    @Published var right: Bool {
+    @Published var edge: PeerEdge {
         didSet {
-            input.right = right
-            defaults.set(right, forKey: "right")
+            input.edge = edge
+            defaults.set(edge.rawValue, forKey: "peerEdge")
         }
     }
     private var secret: PairKey?
@@ -154,10 +151,11 @@ final class Model: ObservableObject {
         mini = role
         host = defaults.string(forKey: "host") ?? ""
         edges = defaults.object(forKey: "edges") as? Bool ?? true
-        right = defaults.object(forKey: "right") as? Bool ?? !role
+        let legacyRight = defaults.object(forKey: "right") as? Bool ?? !role
+        edge = PeerEdge(rawValue: defaults.integer(forKey: "peerEdge")) ?? (legacyRight ? .right : .left)
         input.shortcuts = shortcuts
         input.edges = edges
-        input.right = right
+        input.edge = edge
         link.directStatus = { [weak self] in self?.directInfo = $0 }
         link.lanStatus = { [weak self] in self?.lanInfo = $0 }
         link.radioStatus = { [weak self] in self?.radioInfo = $0 }
