@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.9/MacBridge-0.6.9-arm64.dmg"><strong>下载 MacBridge 0.6.9 · Apple Silicon</strong></a>
+  <a href="https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.10/MacBridge-0.6.10-arm64.dmg"><strong>下载 MacBridge 0.6.10 · Apple Silicon</strong></a>
   &nbsp;·&nbsp; <a href="docs/USAGE.md">中文使用说明</a>
   &nbsp;·&nbsp; <a href="https://github.com/PETERMAOSX/MacBridge/releases">所有版本</a>
   &nbsp;·&nbsp; <a href="LICENSE">MIT</a>
@@ -39,11 +39,11 @@
 
 ## 快速开始
 
-**建议两台 Mac 都升级到 0.6.9。** 本版沿用 0.6.7 的通信协议 7，可与 0.6.7 和 0.6.8 互连，无法与 0.6.6 及更早版本互连。原配对可保留，系统可能要求重新授权。
+**建议两台 Mac 都升级到 0.6.10。** 本版沿用 0.6.7 的通信协议 7，可与 0.6.7 至 0.6.9 互连，无法与 0.6.6 及更早版本互连。原配对可保留，系统可能要求重新授权。
 
 适用于两台 **Apple Silicon Mac**，构建目标为 **macOS 14 及以上**。已用 Mac mini 和 M4 MacBook Air 联测。两台各自保留桌面，应用只转发输入。
 
-1. 两台都下载同一份 [DMG](https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.9/MacBridge-0.6.9-arm64.dmg)，将 MacBridge 拖入「应用程序」，再打开。
+1. 两台都下载同一份 [DMG](https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.10/MacBridge-0.6.10-arm64.dmg)，将 MacBridge 拖入「应用程序」，再打开。
 2. 首次打开时在设置页为两台 Mac 授权**辅助功能**和**输入监控**。使用自动模式时，允许本地网络和蓝牙访问。
 3. 在 mini 上选择「Mac mini」并生成配对码，在 Air 上选择「MacBook Air」并输入同一配对码。先在 mini、再在 Air 点击「开始共享」。
 4. 默认 Air 在左、mini 在右。若实际位置不同，在主界面示意图里拖动另一台 Mac，两边会自动同步。向相邻边缘推就能跨屏。
@@ -60,6 +60,7 @@
 | 唤醒息屏的另一台 Mac | 把指针推到相邻边缘即可点亮息屏的 Mac。若已睡眠，可在菜单栏尝试「唤醒」，[查看条件](docs/USAGE.md#唤醒息屏或睡眠的-mac) |
 | 调音量、亮度、播放 | 直接按功能键，作用于键盘当前控制的那台 Mac |
 | 切换桌面、调度中心、启动台、缩放图片 | 将触控板指针移到对端，按本机系统设置使用三指或四指轻扫、捏合、张开 |
+| 用 Air 键盘搭配 mini 鼠标操作 Figma | 用 mini 鼠标点击画布，再按住 Air 的 ⇧ 滚动滚轮横移，或按住 ⌘ 滚动滚轮缩放 |
 | 在对端访达多选文件 | 按住 ⌘ 逐个点击文件，或在列表视图按住 ⇧ 点击末项选择连续文件 |
 | 调整对端菜单栏图标的位置 | 按住 ⌘，拖动允许移动的图标 |
 | 在另一台 Mac 上找指针 | 快速左右来回晃动几次，指针会短暂放大 |

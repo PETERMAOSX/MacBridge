@@ -239,7 +239,11 @@ final class Input {
     // with the normal release event while the session event tap is draining.
     func reconcile(keyDown: (UInt16) -> Bool, buttonDown: (Int) -> Bool, flags: UInt64) {
         guard link.online else { return }
-        let keys = route.held.filter { !keyDown($0) }
+        // A modifier can still have its side-specific HID bit set even when
+        // keyState misses it. Only repair a release if both sources agree.
+        let keys = route.held.filter { code in
+            !keyDown(code) && flags & (modifierMasks[code] ?? 0) == 0
+        }
         let buttons = outboundButtons.filter { !buttonDown($0) }
         let before = route.keyboardAway
         for code in missingKeys.intersection(keys) {
@@ -393,7 +397,16 @@ final class Input {
         }
         // Forwarded modifiers never reach this Mac's session, so its own pointer
         // events may not mention them.
-        if type != .keyDown && type != .keyUp && type != .flagsChanged { flags |= modifierFlags(route.held) }
+        if type != .keyDown && type != .keyUp && type != .flagsChanged {
+            if route.pointerAway {
+                flags |= modifierFlags(route.held)
+            } else if !inboundKeys.isEmpty {
+                // A local wheel, drag or click bypasses receive(). Preserve the
+                // mouse's own flags and deltas while adding the other keyboard.
+                let held = inboundModifierFlags
+                if held & ~flags != 0 { event.flags = CGEventFlags(rawValue: flags | held) }
+            }
+        }
         switch type {
         case .keyDown, .keyUp, .flagsChanged:
             let code = UInt16(truncatingIfNeeded: field(.keyboardEventKeycode))
@@ -437,9 +450,6 @@ final class Input {
             }
             if !route.pointerAway {
                 cursor = event.location
-                // The other keyboard's modifiers count for this Mac's own mouse too.
-                let held = modifierFlags(inboundModifiers)
-                if held & ~event.flags.rawValue != 0 { event.flags.formUnion(CGEventFlags(rawValue: held)) }
                 return false
             }
             if down {
@@ -477,11 +487,13 @@ final class Input {
         }
     }
 
-    private var inboundModifiers: Set<UInt16> { Set(inboundKeys.filter { $0.value }.keys) }
+    private var inboundModifierFlags: UInt64 {
+        modifierFlags(inboundKeys.lazy.filter { $0.value }.map { $0.key })
+    }
     // Every pointer event overwrites the system's record of held modifiers with its
     // own flags. Leaving one out releases Command in the middle of a drag.
     private func withHeld(_ flags: UInt64) -> UInt64 {
-        flags | modifierFlags(inboundModifiers) | (route.keyboardAway ? 0 : modifierFlags(route.held))
+        flags | inboundModifierFlags | (route.keyboardAway ? 0 : modifierFlags(route.held))
     }
     private func carryModifiers(_ flags: UInt64) {
         let codes = route.carry(modifierCodes)

@@ -343,7 +343,24 @@ for (code, bits, mask) in [(UInt16(55), UInt64(0x100008), CGEventFlags.maskComma
     let own = plainMouse(.leftMouseUp)
     _ = receiver.simulate(own)
     expect(own.flags.contains(mask), "own mouse sees the forwarded modifier")
+    // The wheel belongs to the receiving Mac, so no scroll packet is involved.
+    let localWheel = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: -3, wheel2: 0, wheel3: 0)!
+    localWheel.flags = .maskAlternate
+    let focusBefore = receiver.route.keyboardAway
+    expect(!receiver.simulate(localWheel) && localWheel.flags.contains([mask, .maskAlternate]), "local wheel merges remote and local modifiers")
+    expect(receiver.route.keyboardAway == focusBefore, "modified wheel does not steal focus")
+    for t in [CGEventType.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged] {
+        let local = plainMouse(t)
+        expect(!receiver.simulate(local) && local.flags.contains(mask), "motion preserves other keyboard modifier")
+    }
+    for _ in 0..<4 {
+        sender.reconcile(keyDown: { _ in false }, buttonDown: { _ in false }, flags: bits)
+        localWheel.flags = []
+        expect(!receiver.simulate(localWheel) && localWheel.flags.contains(mask) && sender.route.held.contains(code), "long hold survives key-state misses with physical flag set")
+    }
     expect(sender.simulate(modifierEvent(code, 0)) && wait { receiver.recorded.last?.type == .flagsChanged }, "modifier released")
+    localWheel.flags = []
+    expect(!receiver.simulate(localWheel) && !localWheel.flags.contains(mask), "plain local wheel after release")
     expect(sender.simulate(plainMouse(.mouseMoved)) && wait { receiver.recorded.last?.type == .mouseMoved }, "plain motion")
     expect(receiver.recorded.last?.flags.contains(mask) == false, "no modifier left behind")
 }
