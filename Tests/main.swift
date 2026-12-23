@@ -319,6 +319,46 @@ expect(
     receiver.testPosition.map { abs($0.x - beforeFraction.x - 0.5 * sx) < 1e-9 && abs($0.y - beforeFraction.y - sy) < 1e-9 } == true
         && receiver.recorded.last?.getIntegerValueField(.mouseEventDeltaY) == Int64(sy),
     "sub-pixel motion accumulates")
+// Modifiers held on one Mac apply to clicks, drags and motion on the other, even
+// when the pointer event itself does not mention them.
+func modifierEvent(_ code: UInt16, _ flags: UInt64) -> CGEvent {
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: flags != 0)!
+    e.type = .flagsChanged
+    e.flags = CGEventFlags(rawValue: flags)
+    return e
+}
+func plainMouse(_ type: CGEventType) -> CGEvent {
+    let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: .zero, mouseButton: .left)!
+    e.flags = []
+    return e
+}
+for (code, bits, mask) in [(UInt16(55), UInt64(0x100008), CGEventFlags.maskCommand), (56, 0x20002, .maskShift)] {
+    expect(sender.simulate(modifierEvent(code, bits)), "modifier forwarded")
+    expect(sender.simulate(plainMouse(.leftMouseDown)) && wait { receiver.recorded.last?.type == .leftMouseDown }, "modified click")
+    expect(receiver.recorded.last?.flags.contains(mask) == true, "click keeps the held modifier")
+    expect(sender.simulate(plainMouse(.leftMouseDragged)) && wait { receiver.recorded.last?.type == .leftMouseDragged }, "modified drag")
+    expect(receiver.recorded.last?.flags.contains(mask) == true, "drag keeps the held modifier")
+    expect(sender.simulate(plainMouse(.leftMouseUp)) && wait { receiver.recorded.last?.type == .leftMouseUp }, "modified drop")
+    // The receiving Mac's own mouse honours the forwarded modifier as well.
+    let own = plainMouse(.leftMouseUp)
+    _ = receiver.simulate(own)
+    expect(own.flags.contains(mask), "own mouse sees the forwarded modifier")
+    expect(sender.simulate(modifierEvent(code, 0)) && wait { receiver.recorded.last?.type == .flagsChanged }, "modifier released")
+    expect(sender.simulate(plainMouse(.mouseMoved)) && wait { receiver.recorded.last?.type == .mouseMoved }, "plain motion")
+    expect(receiver.recorded.last?.flags.contains(mask) == false, "no modifier left behind")
+}
+// Command pressed while the keyboard was still local goes along with the first click.
+let priorMode = sender.route.mode
+sender.choose(.follow)
+sender.receive(.focus(sender.route.mini, 100_000))
+expect(!sender.route.keyboardAway && !sender.simulate(modifierEvent(55, 0x100008)), "modifier starts local")
+let beforeCarry = receiver.recorded.count
+expect(sender.simulate(plainMouse(.leftMouseDown)) && wait { receiver.recorded.last?.type == .leftMouseDown }, "first click with modifier")
+expect(receiver.recorded.dropFirst(beforeCarry).map(\.type) == [.flagsChanged, .leftMouseDown], "modifier precedes the click")
+expect(receiver.recorded.last?.flags.contains(.maskCommand) == true && sender.route.keyboardAway, "first click keeps Command")
+expect(sender.simulate(plainMouse(.leftMouseUp)) && sender.simulate(modifierEvent(55, 0)), "carried modifier released remotely")
+expect(wait { receiver.recorded.last?.type == .flagsChanged } && receiver.recorded.last?.flags.contains(.maskCommand) == false && sender.route.held.isEmpty, "carried modifier cleared")
+sender.choose(priorMode)
 expect(sender.simulate(press) && wait { receiver.recorded.last?.type == .keyDown }, "hold before protection")
 sender.secureInput = true
 sender.checkHealth()

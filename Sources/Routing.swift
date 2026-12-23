@@ -50,6 +50,14 @@ struct Routing {
         }
         return away
     }
+    // In follow mode a click decides where the keyboard goes. Modifiers that are
+    // already down go along, so Command-click works even as the first click there.
+    // A chord with an ordinary key in it stays where it began.
+    mutating func carry(_ modifiers: Set<UInt16>) -> [UInt16] {
+        guard mode == .follow, !held.isEmpty, chordAway != pointerAway, held.isSubset(of: modifiers) else { return [] }
+        chordAway = pointerAway
+        return held.sorted()
+    }
     mutating func click() -> Packet {
         stamp = ((stamp >> 1) + 1) * 2 + (mini ? 1 : 0)
         let destination = mini != pointerAway

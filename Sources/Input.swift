@@ -34,6 +34,20 @@ private let modifierMasks: [UInt16: UInt64] = [
     54: 0x10, 55: 8, 56: 2, 60: 4, 58: 0x20, 61: 0x40, 59: 1, 62: 0x2000,
     63: CGEventFlags.maskSecondaryFn.rawValue,
 ]
+private let modifierCodes = Set(modifierMasks.keys)
+private func modifierFlags<S: Sequence>(_ codes: S) -> UInt64 where S.Element == UInt16 {
+    codes.reduce(0) { flags, code in
+        let shared: CGEventFlags
+        switch code {
+        case 54, 55: shared = .maskCommand
+        case 56, 60: shared = .maskShift
+        case 58, 61: shared = .maskAlternate
+        case 59, 62: shared = .maskControl
+        default: shared = []
+        }
+        return flags | shared.rawValue | (modifierMasks[code] ?? 0)
+    }
+}
 
 // Where the pointer is going, for the cursor veil and the crossing hint.
 // Signed PeerEdge value, or zero for a shortcut transfer.
@@ -341,7 +355,7 @@ final class Input {
                 return false
             }
         }
-        let flags = event.flags.rawValue
+        var flags = event.flags.rawValue
         if type == MediaKey.type {
             guard let media = MediaKey.decode(event), MediaKey.forwarded.contains(media.code) else { return false }
             // A release follows its press even if the keyboard target changed in between.
@@ -377,6 +391,9 @@ final class Input {
             }
             return hasReader && field(Gestures.subtype) == 23
         }
+        // Forwarded modifiers never reach this Mac's session, so its own pointer
+        // events may not mention them.
+        if type != .keyDown && type != .keyUp && type != .flagsChanged { flags |= modifierFlags(route.held) }
         switch type {
         case .keyDown, .keyUp, .flagsChanged:
             let code = UInt16(truncatingIfNeeded: field(.keyboardEventKeycode))
@@ -415,10 +432,14 @@ final class Input {
             missingButtons.remove(button)
             if down {
                 link.send(route.click())
+                carryModifiers(flags)
                 updated()
             }
             if !route.pointerAway {
                 cursor = event.location
+                // The other keyboard's modifiers count for this Mac's own mouse too.
+                let held = modifierFlags(inboundModifiers)
+                if held & ~event.flags.rawValue != 0 { event.flags.formUnion(CGEventFlags(rawValue: held)) }
                 return false
             }
             if down {
@@ -453,6 +474,29 @@ final class Input {
                 return true
             }
             return false
+        }
+    }
+
+    private var inboundModifiers: Set<UInt16> { Set(inboundKeys.filter { $0.value }.keys) }
+    // Every pointer event overwrites the system's record of held modifiers with its
+    // own flags. Leaving one out releases Command in the middle of a drag.
+    private func withHeld(_ flags: UInt64) -> UInt64 {
+        flags | modifierFlags(inboundModifiers) | (route.keyboardAway ? 0 : modifierFlags(route.held))
+    }
+    private func carryModifiers(_ flags: UInt64) {
+        let codes = route.carry(modifierCodes)
+        guard !codes.isEmpty else { return }
+        let away = route.pointerAway
+        for code in codes {
+            if away {
+                link.send(.key(code, true, true, false, modifierFlags(codes)))
+            } else {
+                link.send(.key(code, false, true, false, 0))
+            }
+            // The physical key is still down, so only the session is told, not the HID state.
+            let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: !away)
+            e?.type = .flagsChanged
+            post(e, away ? 0 : modifierFlags(codes), gesture: true)
         }
     }
 
@@ -666,15 +710,15 @@ final class Input {
             key(code, down, mod, repeated, flags)
         case .button(let b, let down, let count, let flags) where (0...31).contains(b):
             if down { inboundButtons.insert(b) } else { inboundButtons.remove(b) }
-            button(b, down, count, flags)
+            button(b, down, count, withHeld(flags))
         case .move(let dx, let dy, let flags) where dx.isFinite && dy.isFinite && abs(dx) <= 32768 && abs(dy) <= 32768:
-            move(dx, dy, flags)
+            move(dx, dy, withHeld(flags))
         case .scroll(let values, let flags) where values.count == wheelFields.count:
             let e = CGEvent(
                 scrollWheelEvent2Source: source, units: values[6] == 0 ? .line : .pixel, wheelCount: 2,
                 wheel1: Int32(clamping: values[0]), wheel2: Int32(clamping: values[1]), wheel3: 0)
             for (field, value) in zip(wheelFields, values) { e?.setIntegerValueField(field, value: value) }
-            post(e, flags)
+            post(e, withHeld(flags))
         case .enter(let side, let y) where (-2...2).contains(side):
             releasePointer()
             // A new transfer from the other Mac supersedes our outbound session.
