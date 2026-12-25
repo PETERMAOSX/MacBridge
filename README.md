@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.10/MacBridge-0.6.10-arm64.dmg"><strong>下载 MacBridge 0.6.10 · Apple Silicon</strong></a>
+  <a href="https://github.com/PETERMAOSX/MacBridge/releases/download/v0.7.0/MacBridge-0.7.0-arm64.dmg"><strong>下载 MacBridge 0.7.0 · Apple Silicon</strong></a>
   &nbsp;·&nbsp; <a href="docs/USAGE.md">中文使用说明</a>
   &nbsp;·&nbsp; <a href="https://github.com/PETERMAOSX/MacBridge/releases">所有版本</a>
   &nbsp;·&nbsp; <a href="LICENSE">MIT</a>
@@ -39,17 +39,21 @@
 
 ## 快速开始
 
-**建议两台 Mac 都升级到 0.6.10。** 本版沿用 0.6.7 的通信协议 7，可与 0.6.7 至 0.6.9 互连，无法与 0.6.6 及更早版本互连。原配对可保留，系统可能要求重新授权。
+**建议两台 Mac 都升级到 0.7.0。** 本版沿用 0.6.7 的通信协议 7，键鼠共享兼容 0.6.7 至 0.6.10，无法与 0.6.6 及更早版本互连。原配对可保留，系统可能要求重新授权。
 
 适用于两台 **Apple Silicon Mac**，构建目标为 **macOS 14 及以上**。已用 Mac mini 和 M4 MacBook Air 联测。两台各自保留桌面，应用只转发输入。
 
-1. 两台都下载同一份 [DMG](https://github.com/PETERMAOSX/MacBridge/releases/download/v0.6.10/MacBridge-0.6.10-arm64.dmg)，将 MacBridge 拖入「应用程序」，再打开。
+1. 两台都下载同一份 [DMG](https://github.com/PETERMAOSX/MacBridge/releases/download/v0.7.0/MacBridge-0.7.0-arm64.dmg)，将 MacBridge 拖入「应用程序」，再打开。
 2. 首次打开时在设置页为两台 Mac 授权**辅助功能**和**输入监控**。使用自动模式时，允许本地网络和蓝牙访问。
 3. 在 mini 上选择「Mac mini」并生成配对码，在 Air 上选择「MacBook Air」并输入同一配对码。先在 mini、再在 Air 点击「开始共享」。
 4. 默认 Air 在左、mini 在右。若实际位置不同，在主界面示意图里拖动另一台 Mac，两边会自动同步。向相邻边缘推就能跨屏。
 
 > [!IMPORTANT]
 > 此版本采用本地自签名，未经 Apple 公证。安装前请确认来源并[校验下载文件](docs/USAGE.md#校验下载文件)。配对码可用于控制设备，请勿公开。要立即停止共享，按 **Control + Option + Esc**。
+
+## 共享剪贴板（需两端 0.7.0 及以上）
+
+共享剪贴板默认关闭。请在两台 Mac 的「通用」中开启「共享剪贴板」，等状态显示「已连接」。在一台按 ⌘C，在另一台按 ⌘V。支持文字、富文本、常用图片及访达文件和文件夹，单次上限 64 MiB。传文件时，等对端显示「已接收，可以粘贴」后再粘贴。仅蓝牙模式不支持剪贴板同步。开启后会自动传输新复制的内容，敏感信息也可能随之同步。[查看传输限制和缓存说明](docs/USAGE.md#共享剪贴板)
 
 ## 日常操作
 
@@ -78,7 +82,7 @@
 
 连接使用 TLS 验证和加密。升级后，配对码会从钥匙串迁移到本机的明文文件（权限 600）。以同一用户身份运行且能访问该目录的程序也可能读到它。请勿分享该文件，详见[隐私、更新和卸载](docs/USAGE.md#隐私更新和卸载)。
 
-**当前限制**　智能缩放（双指轻点两下）暂不支持。高级手势依赖非公开系统接口，兼容性随 macOS 和目标应用而异。暂不支持跨机拖放文件、屏幕镜像或剪贴板同步。
+**当前限制**　智能缩放（双指轻点两下）暂不支持。高级手势依赖非公开系统接口，兼容性随 macOS 和目标应用而异。暂不支持跨机拖放文件或屏幕镜像。
 
 ## 从源码构建
 

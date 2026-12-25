@@ -166,6 +166,12 @@ struct Panel: View {
                 isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
             Toggle("自动连接已配对的 Mac", isOn: $model.autoConnect)
                 .help("启动、唤醒或解锁后自动开始共享；手动暂停后保持暂停")
+            Toggle("共享剪贴板", isOn: $model.shareClipboard)
+                .help("两台都开启后自动同步新复制的文字、图片和文件，单次上限 64 MB。锁屏时停止同步。")
+            if model.shareClipboard {
+                LabeledContent("剪贴板", value: model.transport == .bluetooth ? "需要局域网或 Wi-Fi 直连" : model.clipboardStatus)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Toggle("息屏后可被另一台唤醒", isOn: $model.stayAwake)
                 .help("连接期间阻止这台 Mac 自动进入系统睡眠，屏幕仍会按时关闭。把指针移过来即可点亮屏幕；锁屏时可直接用另一台的键盘输入密码。")
         } footer: {

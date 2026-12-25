@@ -257,6 +257,20 @@ final class Model: ObservableObject {
         edgeStamp = stamp
         defaults.set(stamp, forKey: "peerEdgeChanged")
     }
+    private let clipboard = ClipboardBridge()
+    @Published var clipboardStatus = "未连接"
+    @Published var shareClipboard = UserDefaults.standard.bool(forKey: "shareClipboard") {
+        didSet {
+            defaults.set(shareClipboard, forKey: "shareClipboard")
+            updateClipboard()
+        }
+    }
+    private func updateClipboard() {
+        guard running, online, shareClipboard, !input.screenLocked, !asleep, !inactive, let secret,
+            transport != .bluetooth else { clipboard.stop(); return }
+        clipboard.start(secret, server: mini, host: host.trimmingCharacters(in: .whitespacesAndNewlines),
+            direct: transport == .auto && directAlways)
+    }
     private var secret: PairKey?
     private var locked = false
     private var asleep = false
@@ -302,6 +316,7 @@ final class Model: ObservableObject {
         NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
             if let cg = event.cgEvent { self?.pushed(cg) }
         }
+        clipboard.status = { [weak self] in self?.clipboardStatus = $0 }
         link.directStatus = { [weak self] in if self?.directInfo != $0 { self?.directInfo = $0 } }
         link.lanStatus = { [weak self] in self?.lanInfo = $0 }
         link.radioStatus = { [weak self] in self?.radioInfo = $0 }
@@ -353,6 +368,7 @@ final class Model: ObservableObject {
                 self.rtt = ""
             }
             self.online = connected
+            self.updateClipboard()
             self.redraw()
         }
         link.received = { [weak self] p in self?.input.receive(p) }
@@ -429,6 +445,7 @@ final class Model: ObservableObject {
                 secret, server: mini, host: host.trimmingCharacters(in: .whitespacesAndNewlines),
                 transport: transport)
         } else if online {
+            updateClipboard()
             input.checkHealth()
         }
     }
@@ -475,6 +492,7 @@ final class Model: ObservableObject {
         redraw()
     }
     func pause() {
+        clipboard.stop()
         running = false
         networking = false
         link.stop()
