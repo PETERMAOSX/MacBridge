@@ -122,6 +122,23 @@ final class ClipboardBridge {
     private let board: NSPasteboard
     private let cache: URL
     private let port: NWEndpoint.Port
+    private var directPath: NWPath?
+    private var lanOnline = false
+    private var alternate = false
+    private var usingDirect = false
+
+    func updateRoute(path: NWPath?, lanOnline: Bool) {
+        queue.async {
+            let lost = self.usingDirect ? self.directPath != nil && path == nil
+                : self.lanOnline && !lanOnline && path != nil
+            self.lanOnline = lanOnline
+            self.directPath = path
+            if lost, self.connection != nil, self.listener == nil || self.ready {
+                self.disconnect()
+                self.alternate = false
+            }
+        }
+    }
     private var listener: NWListener?
     private var connection: NWConnection?
     private var timer: DispatchSourceTimer?
@@ -171,6 +188,7 @@ final class ClipboardBridge {
         guard !enabled else { return }
         enabled = true
         queue.async { [self] in
+            self.alternate = false
             let fm = FileManager.default
             try? fm.createDirectory(at: self.cache, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let old = (try? fm.contentsOfDirectory(at: self.cache, includingPropertiesForKeys: [.creationDateKey])) ?? []
@@ -189,7 +207,7 @@ final class ClipboardBridge {
                 guard let self else { return }
                 if self.ready {
                     let now = Date()
-                    if (self.sending && now.timeIntervalSince(self.lastProgress) > 10)
+                    if (self.sending && now.timeIntervalSince(self.lastProgress) > (self.usingDirect ? 60 : 10))
                         || (self.sink?.awaiting.map { now.timeIntervalSince($0) > 20 } ?? false)
                         || (self.lastRead.map { now.timeIntervalSince($0) > 10 } ?? false) {
                         self.disconnect()
@@ -198,7 +216,7 @@ final class ClipboardBridge {
                         autoreleasepool { self.poll() }
                     }
                 } else if self.connection != nil {
-                    if Date().timeIntervalSince(self.lastProgress) > 12 { self.disconnect() }
+                    if Date().timeIntervalSince(self.lastProgress) > (!server && self.directPath != nil ? 4 : 12) { self.disconnect() }
                 } else if Date() >= retry {
                     retry = Date().addingTimeInterval(3)
                     self.connect(key, server, host, direct)
@@ -233,8 +251,26 @@ final class ClipboardBridge {
             }
             l.start(queue: queue)
         } else {
-            let endpoint: NWEndpoint = host.isEmpty ? .service(name: name, type: Link.type, domain: "local.", interface: nil)
-                : .hostPort(host: .init(host), port: port)
+            // A manually entered LAN address can be unreachable on a different subnet.
+            // Try the working input route first, then alternate on connection failure.
+            let endpoint: NWEndpoint
+            let iface = directPath?.availableInterfaces.first { $0.name.hasPrefix("awdl") }
+            let preferDirect = !lanOnline
+            usingDirect = direct && iface != nil && (alternate ? !preferDirect : preferDirect)
+            if usingDirect, let iface {
+                params.requiredInterface = iface
+                if case .hostPort(let address, _) = directPath?.remoteEndpoint {
+                    endpoint = .hostPort(host: address, port: port)
+                } else {
+                    endpoint = .service(name: name, type: Link.type, domain: "local.", interface: iface)
+                }
+                note("正在连接 Wi-Fi 直连")
+            } else if host.isEmpty || (alternate && iface == nil) {
+                endpoint = .service(name: name, type: Link.type, domain: "local.", interface: nil)
+            } else {
+                endpoint = .hostPort(host: .init(host), port: port)
+            }
+            alternate.toggle()
             attach(NWConnection(to: endpoint, using: params))
         }
     }
@@ -269,7 +305,9 @@ final class ClipboardBridge {
                 }
                 self.retryVersion = nil
                 self.ready = true
-                self.note("已连接")
+                self.alternate = false
+                self.usingDirect = c.currentPath?.availableInterfaces.contains { $0.name.hasPrefix("awdl") } == true
+                self.note(self.usingDirect ? "已连接 · Wi-Fi 直连" : "已连接")
                 self.receive(c)
                 if let sink = self.sink, sink.requested {
                     #if TESTING
@@ -278,7 +316,7 @@ final class ClipboardBridge {
                     self.note("正在续传")
                     self.pull()
                 }
-            case .failed, .cancelled: self.disconnect()
+            case .failed, .cancelled, .waiting: self.disconnect()
             default: break
             }
         }

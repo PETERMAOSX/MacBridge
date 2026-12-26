@@ -7,8 +7,8 @@
 <key>CFBundleExecutable</key><string>MacBridge</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>MacBridge.icns</string>
-<key>CFBundleShortVersionString</key><string>0.8.4</string>
-<key>CFBundleVersion</key><string>42</string>
+<key>CFBundleShortVersionString</key><string>0.8.5</string>
+<key>CFBundleVersion</key><string>43</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>

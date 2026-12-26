@@ -175,6 +175,9 @@ final class Link {
     var radioStatus: (String) -> Void = { _ in }
     var lanStatus: (String) -> Void = { _ in }
     var directStatus: (String) -> Void = { _ in }
+    // Reuse the authenticated input peer's scoped address, never its input socket.
+    var clipboardDirectPath: NWPath? { direct.online ? direct.socket?.currentPath : nil }
+    var clipboardLANOnline: Bool { lan.online }
     private var advertiser: NWListener?
     private var browser: NWBrowser?
     private var browseDeadline = 0.0

@@ -4,7 +4,10 @@ import Network
 // Test two private pasteboards. Optional "server" / "client <host>" runs on two Macs.
 let args = CommandLine.arguments
 let both = args.count == 1
-let server = both || args[1] == "server"
+let listening = both || args[1] == "server"
+let reverse = !both && ProcessInfo.processInfo.environment["MB_REVERSE"] == "1"
+let direct = !both && ProcessInfo.processInfo.environment["MB_DIRECT"] == "1"
+let server = reverse ? !listening : listening
 let key = both ? PairKey() : PairKey(readLine()!)!
 let a = NSPasteboard.withUniqueName()
 let b = NSPasteboard.withUniqueName()
@@ -25,11 +28,20 @@ func wait(_ name: String, _ test: () -> Bool) {
 right.interruptOnce = true
 setbuf(stdout, nil)
 var ready = false
-left.status = { print("L", $0); if $0 == "已连接" { ready = true } }
+left.status = { print("L", $0); if $0 == (direct ? "已连接 · Wi-Fi 直连" : "已连接") { ready = true } }
 right.status = { print("R", $0) }
 if both { left.stallNextFile = true }
-if server { left.start(key, server: true, host: "", direct: false) }
-if both || !server { right.start(key, server: false, host: both ? "127.0.0.1" : args[2], direct: false) }
+let listener = reverse ? right : left
+let client = reverse ? left : right
+let link = Link()
+if direct {
+    link.forceDirect = true
+    link.start(key, server: listening, host: "127.0.0.1", transport: .auto)
+    wait("AWDL input") { link.clipboardDirectPath != nil }
+    client.updateRoute(path: link.clipboardDirectPath, lanOnline: false)
+}
+if listening { listener.start(key, server: true, host: "", direct: direct) }
+if both || !listening { client.start(key, server: false, host: both || direct ? "127.0.0.1" : args[2], direct: direct) }
 if server {
     wait("TLS") { ready }
     a.clearContents()

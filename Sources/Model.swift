@@ -288,8 +288,10 @@ final class Model: ObservableObject {
         guard running, shareClipboard, !input.screenLocked, !asleep, !inactive, let secret,
             transport != .bluetooth else { clipboard.stop(); return }
         guard online else { clipboard.stop(preserve: true); return }
+        clipboard.updateRoute(path: transport == .auto ? link.clipboardDirectPath : nil,
+            lanOnline: link.clipboardLANOnline)
         clipboard.start(secret, server: mini, host: host.trimmingCharacters(in: .whitespacesAndNewlines),
-            direct: transport == .auto && directAlways)
+            direct: transport == .auto)
     }
     private var secret: PairKey?
     private var locked = false

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PETERMAOSX/MacBridge/releases/download/v0.8.4/MacBridge-0.8.4-arm64.dmg"><strong>下载 MacBridge 0.8.4 · Apple Silicon</strong></a>
+  <a href="https://github.com/PETERMAOSX/MacBridge/releases/download/v0.8.5/MacBridge-0.8.5-arm64.dmg"><strong>下载 MacBridge 0.8.5 · Apple Silicon</strong></a>
   &nbsp;·&nbsp; <a href="docs/USAGE.md">中文使用说明</a>
   &nbsp;·&nbsp; <a href="https://github.com/PETERMAOSX/MacBridge/releases">所有版本</a>
   &nbsp;·&nbsp; <a href="LICENSE">MIT</a>
@@ -39,11 +39,11 @@
 
 ## 快速开始
 
-**建议两台 Mac 都升级到 0.8.4。** 本版沿用 0.6.7 的通信协议 7，键鼠共享兼容 0.6.7 至 0.6.10，无法与 0.6.6 及更早版本互连。原配对可保留，系统可能要求重新授权。
+**建议两台 Mac 都升级到 0.8.5。** 本版沿用 0.6.7 的通信协议 7，键鼠共享兼容 0.6.7 至 0.6.10，无法与 0.6.6 及更早版本互连。原配对可保留，系统可能要求重新授权。
 
 适用于两台 **Apple Silicon Mac**，构建目标为 **macOS 14 及以上**。已用 Mac mini 和 M4 MacBook Air 联测。两台各自保留桌面，无需传输屏幕画面。
 
-1. 两台都下载同一份 [DMG](https://github.com/PETERMAOSX/MacBridge/releases/download/v0.8.4/MacBridge-0.8.4-arm64.dmg)，将 MacBridge 拖入「应用程序」，再打开。
+1. 两台都下载同一份 [DMG](https://github.com/PETERMAOSX/MacBridge/releases/download/v0.8.5/MacBridge-0.8.5-arm64.dmg)，将 MacBridge 拖入「应用程序」，再打开。
 2. 首次打开时在设置页为两台 Mac 授权**辅助功能**和**输入监控**。使用自动模式时，允许本地网络和蓝牙访问。
 3. 在 mini 上选择「Mac mini」并生成配对码，在 Air 上选择「MacBook Air」并输入同一配对码。先在 mini、再在 Air 点击「开始共享」。
 4. 默认 Air 在左、mini 在右。若实际位置不同，在主界面示意图里拖动另一台 Mac，两边会自动同步。向相邻边缘推就能跨屏。
@@ -58,6 +58,8 @@
 - **文字、富文本、图片和小文件**会自动同步。等另一台显示「已接收，可以粘贴」后按 ⌘V。
 - **文件和文件夹合计超过 16 MiB** 时，只先发送清单。看到「按 ⌘V 接收」后，在目标 Mac 的访达打开目标文件夹，按 ⌘V 开始下载。若下载结束时无法确认仍在原目录，请再次按 ⌘V。
 - **大文件按块传输**，不设固定总字节上限，支持短暂断网后续传。请留足磁盘空间，传完前两端都不要复制新内容。
+
+**切换网络后**，如果局域网地址不可达，自动模式会尝试通过已配对的 Wi-Fi 直连（AWDL）恢复剪贴板。两台 Mac 都需开启 Wi-Fi 并保持在附近。看到「已连接 · Wi-Fi 直连」后，请重新复制断线期间的内容。
 
 仅蓝牙模式不支持剪贴板同步。未标记的敏感信息也可能同步。[查看传输限制和缓存说明](docs/USAGE.md#共享剪贴板)
 
