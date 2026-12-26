@@ -128,6 +128,13 @@ struct Contacts {
     private var edgeStart = false
     private var fired = false
     private var began = 0.0
+    private var multiBegan: Double?
+
+    // Both callbacks use different clocks. Compare elapsed times, allowing
+    // a small scheduling skew between the contact and Dock event callbacks.
+    func fallbackCutoff(time: Double, uptime: Double) -> Double {
+        uptime - max(0, time - (multiBegan ?? began)) - 0.03
+    }
     private var last = 0.0
     private var travel: CGFloat = 0
 
@@ -153,6 +160,7 @@ struct Contacts {
             return tapped ? map.tap.map(Touch.action) : nil
         }
         if began == 0 { began = time }
+        if points.count >= 3 && multiBegan == nil { multiBegan = time }
         peak = max(peak, points.count)
         let c = Self.center(points)
         if points.count != fingers {
@@ -201,8 +209,11 @@ struct Contacts {
         } else {
             return nil
         }
+        // Three fingers may move before the fourth lands. An unmapped
+        // three-finger drag must not consume the entire contact sequence.
+        guard let action = map.swipe(fingers: fingers, direction) else { return nil }
         fired = true
-        return map.swipe(fingers: fingers, direction).map(Touch.action)
+        return .action(action)
     }
 }
 
@@ -216,6 +227,21 @@ enum SystemGesture {
         else { return nil }
         return unsafeBitCast(symbol, to: Notify.self)
     }()
+    static func nativeAppExposeEnabled() -> Bool {
+        let domain = "com.apple.dock" as CFString
+        CFPreferencesAppSynchronize(domain)
+        return CFPreferencesCopyAppValue("showAppExposeGestureEnabled" as CFString, domain) as? Bool == true
+    }
+    // WindowManager creates layer-19 surfaces during both Mission Control
+    // and App Exposé. Read only owner and layer, never window contents.
+    static func overviewVisible() -> Bool? {
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID) as? [[String: Any]] else { return nil }
+        return windows.contains {
+            ($0[kCGWindowLayer as String] as? Int) == 19 &&
+                ($0[kCGWindowOwnerName as String] as? String) == "WindowManager"
+        }
+    }
     static func dock(_ name: String) -> Bool {
         guard let notify else { return false }
         notify(name as CFString, 0)

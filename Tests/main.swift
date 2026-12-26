@@ -329,6 +329,53 @@ if let swipe = CGEvent(source: nil) {
     expect(receiver.recorded.count == count, "malformed dock frame ignored")
     receiver.receive(.enter(0, 0.5))
 }
+expect(Input.overviewDelay(0.3) == 0.14, "long swipe already gave the system time to respond")
+expect(Input.overviewDelay(0.04) > 0.23, "fast flick leaves time for native overview")
+// Positive vertical progress is App Exposé, negative is Mission Control.
+do {
+    let target = Input(a)
+    target.prepare(mini: true)
+    target.receive(.enter(0, 0.5))
+    var visible = false
+    target.overviewVisible = { visible }
+    func frame(_ phase: Int64, _ progress: Double) {
+        let event = CGEvent(source: nil)!
+        event.type = Gestures.dock
+        event.setIntegerValueField(Gestures.subtype, value: 23)
+        event.setIntegerValueField(Gestures.phase, value: phase)
+        event.setIntegerValueField(Gestures.swipeMotion, value: 2)
+        event.setDoubleValueField(Gestures.swipeProgress, value: progress)
+        target.receive(.dock(Gestures.dockData(event, mirrored: false)!))
+    }
+    frame(1, 0.007); frame(2, 0.27); frame(4, 0.457)
+    expect(wait(1) { target.performed == [.appExpose] }, "unhandled four-finger down opens App Expose")
+    frame(1, 0.005); frame(4, 0.54)
+    visible = true
+    RunLoop.main.run(until: Date().addingTimeInterval(0.36))
+    expect(target.performed.count == 1, "successful native swipe does not toggle off")
+    frame(1, 0.005); visible = false; frame(4, 0.54)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.36))
+    expect(target.performed.count == 1, "down to exit Mission Control stays closed")
+    for (phase, progress) in [(Int64(4), -0.5), (8, 0.6), (4, 0.02)] {
+        frame(1, 0.005); frame(phase, progress)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.33))
+        expect(target.performed.count == 1, "up, cancellation and reversal do not open App Expose")
+    }
+    frame(1, 0.005); frame(4, 0.54); target.receive(.stopPointer)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.33))
+    expect(target.performed.count == 1, "pointer return cancels delayed App Expose")
+    target.prepare(mini: true, nativeExpose: true)
+    target.receive(.enter(0, 0.5))
+    var queries = 0
+    target.overviewVisible = { queries += 1; return false }
+    let before = target.recorded.count
+    frame(1, 0.0057); frame(2, 0.2348); frame(4, 0.8072)
+    frame(1, 0.007); frame(2, 0.26); frame(8, 0.049)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.32))
+    expect(queries == 0 && target.performed.count == 1, "native App Expose skips queries and fallback")
+    expect(target.recorded.dropFirst(before).map { $0.getIntegerValueField(Gestures.phase) } == [1,2,4,1,2,8],
+        "native finish and cancelled reversal forward every frame")
+}
 let middle = CGDisplayBounds(CGMainDisplayID())
 let here = receiver.testPosition ?? CGEvent(source: nil)?.location ?? .zero
 // Move toward the middle of the main display so no screen edge clamps the result.
@@ -461,6 +508,16 @@ expect(
     contacts.process(fingers(0.5, 0.8, count: 4), time: 3.23, map: air4, stepZoom: false) == .action(.missionControl),
     "four finger mission control")
 _ = contacts.process([], time: 3.26, map: air4, stepZoom: false)
+// Three-finger drag can cross the threshold before the fourth finger lands.
+_ = contacts.process(fingers(0.5, 0.8), time: 3.4, map: air4, stepZoom: false)
+expect(contacts.process(fingers(0.5, 0.66), time: 3.44, map: air4, stepZoom: false) == nil, "drag before fourth finger")
+_ = contacts.process(fingers(0.5, 0.62, count: 4), time: 3.45, map: air4, stepZoom: false)
+expect(contacts.process(fingers(0.5, 0.4, count: 4), time: 3.5, map: air4, stepZoom: false)
+    == .action(.appExpose), "late fourth finger opens App Expose")
+let cutoff = contacts.fallbackCutoff(time: 3.5, uptime: 100)
+expect(99.6 < cutoff, "previous swipe does not suppress quick down swipe")
+expect(99.92 >= cutoff, "native frames suppress duplicate fallback")
+_ = contacts.process([], time: 3.6, map: air4, stepZoom: false)
 // Fingers landing one by one re-anchor instead of firing a swipe.
 _ = contacts.process(fingers(0.5, 0.5, count: 3), time: 4, map: air4, stepZoom: false)
 expect(contacts.process(fingers(0.3, 0.5, count: 4), time: 4.02, map: air4, stepZoom: false) == nil, "count change anchors")

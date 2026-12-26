@@ -105,6 +105,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             searching = nil
         }
     }
+    static func routeSummary(peer: String, keys: Bool, pointer: Bool, incoming: Bool, connection: String) -> String {
+        let direction: String
+        switch (keys, pointer) {
+        case (true, true): direction = "本机 → " + peer
+        case (false, false): direction = incoming ? peer + " → 本机" : "已连接 " + peer
+        case (true, false): direction = "键盘 → " + peer + " · 指针 → 本机"
+        case (false, true): direction = "键盘 → 本机 · 指针 → " + peer
+        }
+        let prefix = "已连接 · "
+        return connection.hasPrefix(prefix) ? direction + " · " + connection.dropFirst(prefix.count) : direction
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         func add(_ text: String, _ selector: Selector? = nil, symbol: String? = nil) -> NSMenuItem {
@@ -113,27 +125,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let symbol { row.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
             return row
         }
-        let head = add("MacBridge · " + model.message)
-        head.attributedTitle = NSAttributedString(
-            string: head.title,
-            attributes: [.font: NSFont.menuFont(ofSize: 0).bold, .foregroundColor: NSColor.labelColor])
-        if model.online && model.input.remoteIn && !model.input.route.pointerAway {
-            _ = add("\(model.peer) 正在控制本机", symbol: "arrow.down.left.circle")
+        let open = add("打开 MacBridge…", #selector(show), symbol: "macwindow")
+        let route = model.input.route
+        let summary = model.online
+            ? Self.routeSummary(peer: model.peer, keys: route.keyboardAway, pointer: route.pointerAway,
+                incoming: model.input.remoteIn, connection: model.message)
+            : model.message
+        if #available(macOS 14.4, *) {
+            open.subtitle = summary
+        } else {
+            menu.insertItem(.sectionHeader(title: summary), at: 0)
         }
+        open.setAccessibilityHelp(summary)
+        menu.addItem(.separator())
         if model.online {
-            _ = add("键盘 → " + model.keys, symbol: model.input.route.keyboardAway ? "keyboard.fill" : "keyboard")
-            _ = add(
-                "指针 → " + model.pointer,
-                symbol: model.input.route.pointerAway ? "cursorarrow.motionlines" : "cursorarrow")
-            menu.addItem(.separator())
-            menu.addItem(.sectionHeader(title: "控制模式"))
+            let modes = NSMenu(title: "控制模式")
+            let parent = add("控制模式 · " + route.mode.rawValue, symbol: "switch.2")
+            parent.submenu = modes
             for (index, mode) in Mode.allCases.enumerated() {
-                let row = add(mode.rawValue, #selector(choose(_:)))
+                let row = modes.addItem(withTitle: mode.rawValue, action: #selector(choose(_:)), keyEquivalent: "")
+                row.target = self
                 row.tag = index
-                row.state = model.input.route.mode == mode ? .on : .off
+                row.state = route.mode == mode ? .on : .off
             }
         }
-        menu.addItem(.separator())
         if model.canWakePeer {
             _ = add("唤醒 \(model.peer)", #selector(wake), symbol: "power")
         }
@@ -144,8 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if model.saved && model.canStart {
             _ = add("开始共享", #selector(start), symbol: "play.circle")
         }
-        _ = add("打开 MacBridge…", #selector(show), symbol: "macwindow")
-        menu.addItem(.separator())
+        if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
         let quit = add("退出 MacBridge", #selector(quit))
         quit.keyEquivalent = "q"
     }
@@ -158,8 +172,4 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func wake() { model.wakePeer() }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func choose(_ sender: NSMenuItem) { model.input.choose(Mode.allCases[sender.tag]) }
-}
-
-extension NSFont {
-    fileprivate var bold: NSFont { NSFontManager.shared.convert(self, toHaveTrait: .boldFontMask) }
 }

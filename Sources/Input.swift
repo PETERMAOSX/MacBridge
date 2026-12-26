@@ -62,7 +62,10 @@ final class Input {
     #if TESTING
         var recorded: [CGEvent] = []
         func simulate(_ event: CGEvent) -> Bool { filter(event.type, event) }
-        func prepare(mini: Bool) { route = Routing(mini: mini) }
+        func prepare(mini: Bool, nativeExpose: Bool = false) {
+            route = Routing(mini: mini)
+            nativeAppExpose = nativeExpose
+        }
         func simulateTapTimeout() { _ = filter(.tapDisabledByTimeout, CGEvent(source: nil)!) }
         func simulateReturn() { returnPending = true }
         var performed: [GestureAction] = []
@@ -93,13 +96,22 @@ final class Input {
     private var touchUntil = 0.0
     // Last dock swipe forwarded by this Mac, and the frame of a swipe still open here.
     private var dockForwarded = -10.0
+    private var gestureSession = 0
     private var openSwipe: Data?
+    // A receiver with App Exposé explicitly enabled can handle the whole
+    // interaction in Dock. Never enumerate windows on its first swipe frame.
+    private var nativeAppExpose = false
+    private var overviewWasClosed = false
+    private var overviewStart = 0.0
+    private var overviewCheck: DispatchWorkItem?
+    var overviewVisible: () -> Bool? = SystemGesture.overviewVisible
     private let shake = ShakeLocator()
     // The system's own dock swipes reach the other Mac frame by frame and follow the fingers.
     private static let dockDriven: Set<GestureAction> = [
         .spaceLeft, .spaceRight, .missionControl, .appExpose, .launchpad, .showDesktop,
     ]
     private func configureGestures() {
+        gestureSession &+= 1
         touchReader.stop()
         readers.removeAll()
         hasReader = false
@@ -128,9 +140,14 @@ final class Input {
                     return
                 }
                 // Fallback only: the live swipe normally arrives first or right after.
-                let recognized = ProcessInfo.processInfo.systemUptime
+                // Measure the age of this contact sequence in the device clock.
+                // A previous swipe must not suppress a new, independent gesture.
+                guard let cutoff = self.readers[id]?.fallbackCutoff(
+                    time: time, uptime: ProcessInfo.processInfo.systemUptime) else { return }
+                let session = self.gestureSession
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                    guard let self, self.route.pointerAway, self.dockForwarded < recognized - 1 else { return }
+                    guard let self, self.route.pointerAway, self.gestureSession == session,
+                        self.dockForwarded < cutoff else { return }
                     self.link.send(.gesture(sent))
                     self.gestureStatus("已发送 · " + sent.label)
                 }
@@ -212,6 +229,7 @@ final class Input {
     }
     func start(mini: Bool) -> Bool {
         stop()
+        nativeAppExpose = SystemGesture.nativeAppExposeEnabled()
         route = Routing(mini: mini)
         let types: [CGEventType] = [
             .keyDown, .keyUp, .flagsChanged, .mouseMoved, .leftMouseDown, .leftMouseUp,
@@ -564,7 +582,16 @@ final class Input {
         }
         inboundKeys.removeAll()
     }
+    static func overviewDelay(_ elapsed: TimeInterval) -> TimeInterval {
+        max(0.14, 0.28 - max(0, elapsed))
+    }
+    private func cancelOverviewCheck() {
+        overviewCheck?.cancel()
+        overviewCheck = nil
+        overviewWasClosed = false
+    }
     private func releasePointer() {
+        cancelOverviewCheck()
         if magnifying {
             post(Gestures.magnify(0, 8, at: position), 0, gesture: true)
             magnifying = false
@@ -725,10 +752,36 @@ final class Input {
             #endif
         case .zoomStep(let larger): action(larger ? 24 : 27, command: true)
         case .dock(let data):
-            guard let event = Gestures.dockSwipe(data, at: position) else { return }
+            guard !returnPending, let event = Gestures.dockSwipe(data, at: position) else { return }
             let phase = event.getIntegerValueField(Gestures.phase)
+            if phase == 1 {
+                cancelOverviewCheck()
+                if !nativeAppExpose, event.getIntegerValueField(Gestures.swipeMotion) == 2, !screenLocked {
+                    overviewStart = ProcessInfo.processInfo.systemUptime
+                    overviewWasClosed = overviewVisible() == false
+                }
+            }
             openSwipe = phase == 1 || phase == 2 ? data : nil
             post(event, 0, gesture: true)
+            guard phase == 4 || phase == 8 else { return }
+            // Native vertical frames use positive progress for App Exposé,
+            // negative for Mission Control. Ignore short or reversed gestures.
+            let progress = event.getDoubleValueField(Gestures.swipeProgress)
+            let verify = phase == 4 && event.getIntegerValueField(Gestures.swipeMotion) == 2
+                && progress.isFinite && progress >= 0.18 && overviewWasClosed
+            cancelOverviewCheck()
+            guard verify else { return }
+            // Never toggle a working overview off or re-open one just dismissed.
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.remoteIn, self.link.online, !self.returnPending,
+                    !self.screenLocked, !self.secureInput, self.overviewVisible() == false else { return }
+                self.perform(.appExpose)
+            }
+            overviewCheck = work
+            // Let the native animation take priority. Count the time already
+            // spent swiping instead of adding a fixed wait after lift-off.
+            let elapsed = ProcessInfo.processInfo.systemUptime - overviewStart
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.overviewDelay(elapsed), execute: work)
         case .rotate(let degrees, let phase):
             guard let event = Gestures.rotate(degrees, phase, at: position) else { return }
             if phase == 2 && !rotating { post(Gestures.rotate(0, 1, at: position), 0, gesture: true) }
@@ -758,6 +811,7 @@ final class Input {
             if down { inboundKeys[code] = mod } else { inboundKeys[code] = nil }
             key(code, down, mod, repeated, flags)
         case .button(let b, let down, let count, let flags) where (0...31).contains(b):
+            if down { cancelOverviewCheck() }
             if down { inboundButtons.insert(b) } else { inboundButtons.remove(b) }
             button(b, down, count, withHeld(flags))
         case .move(let dx, let dy, let flags) where dx.isFinite && dy.isFinite && abs(dx) <= 32768 && abs(dy) <= 32768:
