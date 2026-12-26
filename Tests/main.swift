@@ -16,6 +16,11 @@ func wait(_ seconds: Double = 4, until condition: () -> Bool) -> Bool {
     while !condition() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     return condition()
 }
+let directName = PairKey().service + "-Direct"
+expect(Link.matchesDirect(directName.lowercased(), expected: directName, interface: "awdl0"), "Bonjour case folding")
+expect(Link.matchesDirect(directName, expected: directName, interface: "awdl0"), "original direct name")
+expect(!Link.matchesDirect(directName, expected: directName, interface: "en0"), "exclude regular Wi-Fi")
+expect(!Link.matchesDirect(directName + "-other", expected: directName, interface: "awdl0"), "exclude other service")
 expect(Shortcuts.choices.count == 26 && Shortcuts.letters[45] == "N", "letter keys")
 expect(Shortcuts.suggested.map { Shortcuts.letters[$0] } == Array("KTAS"), "suggested shortcuts")
 expect(Shortcuts().codes.allSatisfy { $0 == Shortcuts.none }, "no shortcuts by default")
@@ -98,6 +103,23 @@ b.stop()
 expect(wait { !a.online }, "reverse disconnect")
 b.start(key, server: false, host: "")
 expect(wait(10) { a.online && b.online }, "Bonjour service resolution")
+do {
+    let target = Input(a)
+    target.prepare(mini: true)
+    var requests = 0
+    target.requestFilePaste = { requests += 1; return true }
+    for down in [true, false] {
+        let v = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: down)!
+        v.flags = .maskCommand
+        expect(target.simulate(v), "defer local paste")
+        target.receive(.key(9, down, false, false, CGEventFlags.maskCommand.rawValue))
+    }
+    expect(requests == 2 && target.recorded.isEmpty, "local and remote paste wait for file")
+    target.finishFilePaste()
+    expect(target.recorded.map { $0.type } == [.keyDown, .keyUp] && target.recorded.allSatisfy {
+        $0.flags.contains(.maskCommand) && $0.getIntegerValueField(.keyboardEventKeycode) == 9
+    }, "paste once after download")
+}
 let im = Input(a)
 let ia = Input(b)
 im.prepare(mini: true)

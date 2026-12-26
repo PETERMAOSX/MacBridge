@@ -146,6 +146,23 @@ final class Input {
     private var loopSource: CFRunLoopSource?
     private(set) var route = Routing(mini: true)
     private var source = CGEventSource(stateID: .privateState)
+    var onActivity: () -> Void = {}
+    private var nextActivity = 0.0
+    private func markActivity() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now >= nextActivity else { return }
+        nextActivity = now + 0.1
+        onActivity()
+    }
+    var requestFilePaste: () -> Bool = { false }
+    private var consumingRemotePaste = false
+    func finishFilePaste() {
+        guard !screenLocked, !secureInput else { return }
+        for down in [true, false] {
+            post(CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: down),
+                CGEventFlags.maskCommand.rawValue, gesture: true)
+        }
+    }
     private var ignored = Set<UInt16>()
     private var inboundKeys = [UInt16: Bool]()
     private var inboundButtons = Set<Int>()
@@ -231,6 +248,7 @@ final class Input {
         missingKeys.removeAll()
         missingButtons.removeAll()
         ignored.removeAll()
+        consumingRemotePaste = false
         outboundButtons.removeAll()
         outboundMedia.removeAll()
         announce(.home)
@@ -353,6 +371,7 @@ final class Input {
         }
         let field = event.getIntegerValueField
         guard link.online, field(.eventSourceUserData) != tag else { return false }
+        markActivity()
         if type == .keyDown || type == .keyUp || type == .flagsChanged || type == MediaKey.type {
             if secureInput {
                 releaseOutboundKeys()
@@ -419,6 +438,11 @@ final class Input {
                 if field(.keyboardEventAutorepeat) != 0 { return true }
                 // The shortcut release may have been lost during a secure-input transition.
                 ignored.remove(code)
+            }
+            if type == .keyDown, code == 9, !route.keyboardAway, !screenLocked,
+                withHeld(flags) & 0x1e0000 == CGEventFlags.maskCommand.rawValue, requestFilePaste() {
+                ignored.insert(code)
+                return true
             }
             if type == .keyDown, flags & 0x1e0000 == 0xc0000, field(.keyboardEventAutorepeat) == 0, shortcut(code) {
                 ignored.insert(code)
@@ -666,6 +690,7 @@ final class Input {
         #if !TESTING
             guard tap != nil else { return }
         #endif
+        markActivity()
         // Events sent before the peer processed .leave still belong to the old screen.
         // The ordered stopPointer/enter message closes this transition.
         if returnPending {
@@ -718,6 +743,18 @@ final class Input {
             route.focus(dest, seq)
             updated()
         case .key(let code, let down, let mod, let repeated, let flags) where code < 256:
+            if code == 9, !mod {
+                if consumingRemotePaste && (!down || repeated) {
+                    if !down { consumingRemotePaste = false }
+                    return
+                }
+                consumingRemotePaste = false
+                if down, !screenLocked, !secureInput,
+                    withHeld(flags) & 0x1e0000 == CGEventFlags.maskCommand.rawValue, requestFilePaste() {
+                    consumingRemotePaste = true
+                    return
+                }
+            }
             if down { inboundKeys[code] = mod } else { inboundKeys[code] = nil }
             key(code, down, mod, repeated, flags)
         case .button(let b, let down, let count, let flags) where (0...31).contains(b):

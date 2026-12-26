@@ -257,6 +257,25 @@ final class Model: ObservableObject {
         edgeStamp = stamp
         defaults.set(stamp, forKey: "peerEdgeChanged")
     }
+    // Bind automatic completion to the exact Finder window and directory that
+    // received Cmd-V. If either changes, leave the completed URLs for manual paste.
+    private struct PasteTarget {
+        let window: AXUIElement
+        let directory: String
+        static func current() -> PasteTarget? {
+            guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == "com.apple.finder" else { return nil }
+            let finder = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(finder, 0.15)
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(finder, kAXFocusedWindowAttribute as CFString, &value) == .success,
+                let element = value, CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
+            let window = element as! AXUIElement
+            guard AXUIElementCopyAttributeValue(window, kAXDocumentAttribute as CFString, &value) == .success,
+                let directory = value as? String, directory.hasPrefix("file:") else { return nil }
+            return PasteTarget(window: window, directory: directory)
+        }
+    }
+    private var pasteTarget: (UUID, PasteTarget)?
     private let clipboard = ClipboardBridge()
     @Published var clipboardStatus = "未连接"
     @Published var shareClipboard = UserDefaults.standard.bool(forKey: "shareClipboard") {
@@ -266,8 +285,9 @@ final class Model: ObservableObject {
         }
     }
     private func updateClipboard() {
-        guard running, online, shareClipboard, !input.screenLocked, !asleep, !inactive, let secret,
+        guard running, shareClipboard, !input.screenLocked, !asleep, !inactive, let secret,
             transport != .bluetooth else { clipboard.stop(); return }
+        guard online else { clipboard.stop(preserve: true); return }
         clipboard.start(secret, server: mini, host: host.trimmingCharacters(in: .whitespacesAndNewlines),
             direct: transport == .auto && directAlways)
     }
@@ -315,6 +335,23 @@ final class Model: ObservableObject {
         }
         NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
             if let cg = event.cgEvent { self?.pushed(cg) }
+        }
+        input.onActivity = { [weak self] in self?.clipboard.prioritizeInput() }
+        input.requestFilePaste = { [weak self] in self?.clipboard.requestPaste() ?? false }
+        clipboard.onDemand = { [weak self] id in
+            guard let self, self.pasteTarget?.0 != id else { return }
+            self.pasteTarget = nil
+            DispatchQueue.main.async {
+                if let target = PasteTarget.current() { self.pasteTarget = (id, target) }
+            }
+        }
+        clipboard.onCompletion = { [weak self] id, version in
+            guard let self, let (expected, target) = self.pasteTarget, expected == id else { return }
+            self.pasteTarget = nil
+            guard let current = PasteTarget.current(), CFEqual(current.window, target.window),
+                current.directory == target.directory, NSPasteboard.general.changeCount == version,
+                self.online, self.shareClipboard, !self.locked else { return }
+            self.input.finishFilePaste()
         }
         clipboard.status = { [weak self] in self?.clipboardStatus = $0 }
         link.directStatus = { [weak self] in if self?.directInfo != $0 { self?.directInfo = $0 } }
@@ -433,6 +470,7 @@ final class Model: ObservableObject {
         input.screenLocked = locked || session?["CGSSessionScreenIsLocked"] as? Bool == true
         let blocked = asleep || inactive || session?["kCGSSessionOnConsoleKey"] as? Bool == false
         if blocked || !a || !m {
+            clipboard.stop()
             if networking {
                 link.stop()
                 networking = false

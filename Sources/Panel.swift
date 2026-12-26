@@ -53,6 +53,9 @@ struct Panel: View {
     }
 
     private var subtitle: String {
+        if model.shareClipboard && ["MiB/s", "⌘V", "续传"].contains(where: { model.clipboardStatus.contains($0) }) {
+            return model.clipboardStatus
+        }
         if model.online { return model.input.route.mode.rawValue + " · " + summary(model.input.route.mode) }
         if !model.running { return model.autoConnect ? "已手动暂停，打开开关继续" : "打开开关开始共享" }
         return model.message
@@ -167,7 +170,7 @@ struct Panel: View {
             Toggle("自动连接已配对的 Mac", isOn: $model.autoConnect)
                 .help("启动、唤醒或解锁后自动开始共享；手动暂停后保持暂停")
             Toggle("共享剪贴板", isOn: $model.shareClipboard)
-                .help("两台都开启后自动同步新复制的文字、图片和文件，单次上限 64 MB。锁屏时停止同步。")
+                .help("文字、图片和小文件自动同步。超过 16 MiB 的文件在对端按 ⌘V 后开始传输。锁屏时停止同步。")
             if model.shareClipboard {
                 LabeledContent("剪贴板", value: model.transport == .bluetooth ? "需要局域网或 Wi-Fi 直连" : model.clipboardStatus)
                     .font(.caption).foregroundStyle(.secondary)

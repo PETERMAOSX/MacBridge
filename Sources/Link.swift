@@ -177,6 +177,13 @@ final class Link {
     var directStatus: (String) -> Void = { _ in }
     private var advertiser: NWListener?
     private var browser: NWBrowser?
+    private var browseDeadline = 0.0
+
+    // Bonjour can change the case of the instance name between discoveries.
+    // Match the entire paired name, and always pin the connection to AWDL.
+    static func matchesDirect(_ service: String, expected: String, interface: String) -> Bool {
+        interface.hasPrefix("awdl") && service.caseInsensitiveCompare(expected) == .orderedSame
+    }
     private let direct = Lane(bluetooth: false)
     private let lan = Lane(bluetooth: false)
     private let ble = Lane(bluetooth: true)
@@ -359,6 +366,12 @@ final class Link {
         }
         guard now >= direct.retry, direct.socket == nil else { return }
         let name = key.service + "-Direct"
+        // A browser may remain ready with stale results after sleep or Wi-Fi
+        // changes. Refresh only the idle direct search, never the input session.
+        if !server, let old = browser, now >= browseDeadline {
+            browser = nil
+            old.cancel()
+        }
         if server {
             guard advertiser == nil else {
                 if lanHealthySince != nil { note(direct, "待命 · 局域网正常") }
@@ -391,6 +404,7 @@ final class Link {
             params.includePeerToPeer = true
             let b = NWBrowser(for: .bonjour(type: Self.type, domain: "local."), using: params)
             browser = b
+            browseDeadline = now + 12
             b.stateUpdateHandler = { [weak self, weak b] state in
                 guard let self, let b, self.browser === b else { return }
                 if case .failed = state {
@@ -404,11 +418,11 @@ final class Link {
         } else if let results = browser?.browseResults {
             for result in results {
                 guard case .service(let service, let type, let domain, _) = result.endpoint,
-                    service == name, let iface = result.interfaces.first(where: { $0.name.hasPrefix("awdl") })
+                    let iface = result.interfaces.first(where: { Self.matchesDirect(service, expected: name, interface: $0.name) })
                 else { continue }
                 let params = key.parameters(direct: true)
                 params.requiredInterface = iface
-                let endpoint = NWEndpoint.service(name: name, type: type, domain: domain, interface: iface)
+                let endpoint = NWEndpoint.service(name: service, type: type, domain: domain, interface: iface)
                 attach(NWConnection(to: endpoint, using: params), direct)
                 return
             }

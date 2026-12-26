@@ -6,5 +6,5 @@ swiftc -DTESTING -DLOCAL_TEST Sources/{Link,Routing,Input,Cursor,Gestures,Blueto
 .build/test
 swiftc -DTESTING -DLOCAL_TEST Sources/{Link,Routing,Gestures,Bluetooth}.swift Tests/Rescue/main.swift -o .build/rescue
 .build/rescue
-swiftc -DTESTING -DLOCAL_TEST Sources/{Link,Routing,Gestures,Bluetooth,Clipboard}.swift Tests/Clipboard/main.swift -o .build/test-clipboard
+swiftc -DTESTING -DLOCAL_TEST Sources/{Link,Routing,Gestures,Bluetooth,Clipboard,FileStream}.swift Tests/Clipboard/main.swift -o .build/test-clipboard
 .build/test-clipboard

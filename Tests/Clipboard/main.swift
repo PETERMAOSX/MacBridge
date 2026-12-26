@@ -8,23 +8,26 @@ let server = both || args[1] == "server"
 let key = both ? PairKey() : PairKey(readLine()!)!
 let a = NSPasteboard.withUniqueName()
 let b = NSPasteboard.withUniqueName()
-let left = ClipboardBridge(board: a, port: 49382)
-let right = ClipboardBridge(board: b, port: 49382)
 let fm = FileManager.default
 let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 try fm.createDirectory(at: root, withIntermediateDirectories: true)
+let left = ClipboardBridge(board: a, port: 38432, cacheDirectory: root.appendingPathComponent("left"))
+let right = ClipboardBridge(board: b, port: 38432, cacheDirectory: root.appendingPathComponent("right"))
 defer { a.releaseGlobally(); b.releaseGlobally(); try? fm.removeItem(at: root) }
 func wait(_ name: String, _ test: () -> Bool) {
-    let deadline = Date().addingTimeInterval(20)
+    let deadline = Date().addingTimeInterval(name.hasPrefix("stream") ? 300 : 45)
     while !test() {
         if Date() >= deadline { print("FAIL",name); exit(1) }
         RunLoop.main.run(until: Date().addingTimeInterval(0.03))
     }
     print("PASS", name)
 }
+right.interruptOnce = true
+setbuf(stdout, nil)
 var ready = false
 left.status = { print("L", $0); if $0 == "已连接" { ready = true } }
 right.status = { print("R", $0) }
+if both { left.stallNextFile = true }
 if server { left.start(key, server: true, host: "", direct: false) }
 if both || !server { right.start(key, server: false, host: both ? "127.0.0.1" : args[2], direct: false) }
 if server {
@@ -40,7 +43,7 @@ if both || !server {
     b.clearContents()
     b.setData(png, forType: .png)
 }
-let payload = Data(repeating: 123, count: 2_000_000)
+let payload = Data(repeating: 123, count: 12_000_000)
 if server {
     wait("image") { bImage(a) }
     let folder = root.appendingPathComponent("文件夹")
@@ -62,10 +65,50 @@ if both || !server {
     }
     if try Clip.read(b) != nil { fatalError("unexpected clipboard export") }
     b.clearContents()
-    b.setString("done", forType: .string)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.35)) // delayed file URL publication
+    let returning = root.appendingPathComponent("回传.bin")
+    try payload.write(to: returning)
+    precondition(b.writeObjects([returning as NSURL]))
+    RunLoop.main.run(until: Date().addingTimeInterval(both ? 0.5 : 5))
+}
+if server {
+    wait("reverse file transfer") {
+        guard let urls = a.readObjects(forClasses: [NSURL.self], options: nil) as? [URL], urls.count == 1 else { return false }
+        return (try? Data(contentsOf: urls[0])) == payload
+    }
+}
+let megabytes = Int(ProcessInfo.processInfo.environment["MB_STREAM_TEST"] ?? "72")!
+let big = root.appendingPathComponent("大文件.bin")
+let pattern = Data((0..<1048576).map { UInt8(truncatingIfNeeded: $0) })
+if server {
+    fm.createFile(atPath: big.path, contents: nil)
+    let out = try FileHandle(forWritingTo: big)
+    for _ in 0..<megabytes { try out.write(contentsOf: pattern) }
+    try out.close()
+    a.clearContents()
+    precondition(a.writeObjects([big as NSURL]))
+}
+if both || !server {
+    wait("offer") { b.types?.contains(.init("local.MacBridge.received")) == true && b.types?.contains(.fileURL) != true }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    precondition(b.types?.contains(.fileURL) != true)
+    precondition(right.requestPaste())
+    wait("stream") { b.types?.contains(.fileURL) == true }
+    let urls = b.readObjects(forClasses: [NSURL.self], options: nil) as! [URL]
+    let input = try FileHandle(forReadingFrom: urls[0])
+    for _ in 0..<megabytes {
+        let block = try input.read(upToCount: pattern.count)
+        precondition(block == pattern)
+    }
+    precondition(input.offsetInFile == UInt64(megabytes * pattern.count))
+    try input.close()
+    precondition(right.resumedAt >= 4 * 1024 * 1024)
+    print("PASS", megabytes, "MiB exact data, resumed at", right.resumedAt)
+    b.clearContents()
+    b.setString("stream complete", forType: .string)
     RunLoop.main.run(until: Date().addingTimeInterval(1))
 }
-if server { wait("return") { a.string(forType: .string) == "done" } }
+if server { wait("stream reply") { a.string(forType: .string) == "stream complete" } }
 left.stop()
 right.stop()
 a.clearContents()

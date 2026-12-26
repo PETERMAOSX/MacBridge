@@ -126,21 +126,35 @@ final class ClipboardBridge {
     private var connection: NWConnection?
     private var timer: DispatchSourceTimer?
     private var seen = 0
-    private var sending = false
+    private var pendingCopy: (version: Int, attempts: Int)?
+    private var sendingVersion: Int?
+    private var sending: Bool { sendingVersion != nil }
     private var ready = false
     private var lastProgress = Date()
+    private var lastRead: Date?
+    private var retryVersion: Int?
+    private var retriedVersion: Int?
+    private var lastPercent = -1
+    private var payload = Data()
+    #if TESTING
+        var stallNextFile = false
+    #endif
     private var enabled = false // main queue
     var status: (String) -> Void = { _ in }
-    init(board: NSPasteboard = .general, port: NWEndpoint.Port = 49381) {
+    init(board: NSPasteboard = .general, port: NWEndpoint.Port = 49381, cacheDirectory: URL? = nil) {
         self.board = board
         self.port = port
-        cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        cache = cacheDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("local.MacBridge.Desktop/Clipboard")
     }
     private func note(_ text: String) {
         DispatchQueue.main.async { [weak self] in if self?.enabled == true { self?.status(text) } }
     }
-    func stop() {
+    func stop(preserve: Bool = false) {
+        if !preserve {
+            pendingPaste = nil
+            queue.async { self.source = nil; self.sink = nil }
+        }
         guard enabled else { return }
         enabled = false
         queue.async {
@@ -149,6 +163,7 @@ final class ClipboardBridge {
             self.listener?.cancel()
             self.listener = nil
             self.disconnect()
+            self.retryVersion = nil
         }
         status("未连接")
     }
@@ -164,7 +179,7 @@ final class ClipboardBridge {
                     try? fm.removeItem(at: url)
                 }
             }
-            self.seen = self.board.changeCount
+            if self.sink == nil { self.seen = self.board.changeCount }
             self.note("等待对端开启")
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
             self.timer = timer
@@ -173,7 +188,15 @@ final class ClipboardBridge {
             timer.setEventHandler { [weak self] in
                 guard let self else { return }
                 if self.ready {
-                    autoreleasepool { self.poll() }
+                    let now = Date()
+                    if (self.sending && now.timeIntervalSince(self.lastProgress) > 10)
+                        || (self.sink?.awaiting.map { now.timeIntervalSince($0) > 20 } ?? false)
+                        || (self.lastRead.map { now.timeIntervalSince($0) > 10 } ?? false) {
+                        self.disconnect()
+                        self.note("传输停滞，正在重连")
+                    } else {
+                        autoreleasepool { self.poll() }
+                    }
                 } else if self.connection != nil {
                     if Date().timeIntervalSince(self.lastProgress) > 12 { self.disconnect() }
                 } else if Date() >= retry {
@@ -192,7 +215,9 @@ final class ClipboardBridge {
             tcp.keepaliveInterval = 3
             tcp.keepaliveCount = 3
         }
-        params.serviceClass = .background
+        // Background TCP can be starved for minutes on a busy Wi-Fi link.
+        // Use normal network priority while keeping file work off the input queue.
+        params.serviceClass = .bestEffort
         let name = key.service + "-Clipboard"
         if server {
             guard listener == nil else { return }
@@ -214,9 +239,15 @@ final class ClipboardBridge {
         }
     }
     private func disconnect() {
-        connection?.cancel()
+        if let version = sendingVersion, retriedVersion != version, board.changeCount == version {
+            retryVersion = version
+        }
+        sink?.awaiting = nil
+        lastRead = nil
+        payload = Data()
+        connection?.forceCancel()
         connection = nil
-        sending = false
+        sendingVersion = nil
         ready = false
         note("等待对端开启")
     }
@@ -228,10 +259,25 @@ final class ClipboardBridge {
             switch state {
             case .ready:
                 // Do not export content copied before the peer opted in.
-                self.seen = self.board.changeCount
+                let current = self.board.changeCount
+                if self.seen != current { self.sink = nil; self.source = nil }
+                if self.retryVersion == current {
+                    self.retriedVersion = current
+                    self.seen = current &- 1
+                } else {
+                    self.seen = current
+                }
+                self.retryVersion = nil
                 self.ready = true
                 self.note("已连接")
                 self.receive(c)
+                if let sink = self.sink, sink.requested {
+                    #if TESTING
+                        self.resumedAt = sink.written
+                    #endif
+                    self.note("正在续传")
+                    self.pull()
+                }
             case .failed, .cancelled: self.disconnect()
             default: break
             }
@@ -239,36 +285,180 @@ final class ClipboardBridge {
         c.start(queue: queue)
     }
     private static let maxFrame = Clip.limit + 4 * 1024 * 1024
+    private var source: FileSource?
+    private var sink: FileSink?
+    private var inputBusyUntil = 0.0
+    func prioritizeInput() {
+        guard enabled, pendingPaste != nil else { return }
+        queue.async { self.inputBusyUntil = ProcessInfo.processInfo.systemUptime + 0.25 }
+    }
+    private var pendingPaste: (UUID, Int)? // main queue only
+    var onDemand: (UUID) -> Void = { _ in }
+    var onCompletion: (UUID, Int) -> Void = { _, _ in }
+    #if TESTING
+        var interruptOnce = false
+        var resumedAt: Int64 = 0
+    #endif
+
+    // The event tap only schedules work. It never waits for a disk or network read.
+    func requestPaste() -> Bool {
+        guard enabled, let (id, version) = pendingPaste, board.changeCount == version else { return false }
+        onDemand(id)
+        queue.async { [weak self] in
+            guard let self, let sink = self.sink, sink.offer.id == id, !sink.requested,
+                self.board.changeCount == version else { return }
+            sink.requested = true
+            self.pull()
+        }
+        return true
+    }
+
+    private func transmit(_ message: StreamMessage) {
+        guard ready, let c = connection else { return }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        guard let data = try? encoder.encode(message), data.count <= Self.maxFrame else { note("清单过大"); return }
+        var size = UInt32(data.count).bigEndian
+        var frame = withUnsafeBytes(of: &size) { Data($0) }
+        frame.append(data)
+        c.send(content: frame, completion: .contentProcessed { [weak self] error in
+            guard let self, self.connection === c else { return }
+            if error != nil { self.disconnect() }
+        })
+    }
+    private func pull() {
+        guard let sink, sink.requested, ready, sink.awaiting == nil else { return }
+        guard seen == board.changeCount else { self.sink = nil; return }
+        do {
+            try sink.begin()
+            sink.awaiting = Date()
+            transmit(.pull(sink.offer.id, sink.index, sink.offset))
+        } catch {
+            self.sink = nil
+            note("无法准备接收，请检查磁盘空间和文件名")
+        }
+    }
+    private func handle(_ message: StreamMessage, _ version: Int) throws {
+        switch message {
+        case .offer(let offer):
+            guard version == seen, board.changeCount == version else { return }
+            let next = try FileSink(offer, cache: cache)
+            guard next.total > FileOffer.automatic else { throw Clip.Failure.invalid }
+            let marker = NSPasteboardItem()
+            marker.setString(offer.id.uuidString, forType: .init("local.MacBridge.received"))
+            board.prepareForNewContents(with: .currentHostOnly)
+            guard board.writeObjects([marker]) else { throw Clip.Failure.invalid }
+            seen = board.changeCount
+            source = nil
+            sink = next
+            DispatchQueue.main.async { [weak self, seen] in self?.pendingPaste = (offer.id, seen) }
+            note(ByteCountFormatter.string(fromByteCount: next.total, countStyle: .file) + " · 按 ⌘V 接收")
+        case .pull(let id, let index, let offset):
+            guard let source, source.offer.id == id, source.version == board.changeCount,
+                let bytes = try? source.read(index, offset) else {
+                transmit(.unavailable(id))
+                return
+            }
+            transmit(.block(id, index, offset, bytes))
+        case .block(let id, let index, let offset, let bytes):
+            guard let sink, sink.offer.id == id, sink.awaiting != nil, board.changeCount == seen else { return }
+            sink.awaiting = nil
+            try sink.append(index, offset, bytes)
+            if sink.written == sink.total {
+                guard let items = sink.items, board.changeCount == seen else { throw Clip.Failure.invalid }
+                board.prepareForNewContents(with: .currentHostOnly)
+                guard board.writeObjects(items) else { throw Clip.Failure.invalid }
+                seen = board.changeCount
+                sink.published = true
+                self.sink = nil
+                transmit(.complete(id))
+                note("已接收，可以粘贴")
+                DispatchQueue.main.async { [weak self, seen] in
+                    guard let self, self.enabled, self.pendingPaste?.0 == id else { return }
+                    self.pendingPaste = nil
+                    if self.board.changeCount == seen { self.onCompletion(id, seen) }
+                }
+            } else {
+                if let progress = sink.progress() { note(progress) }
+                #if TESTING
+                    if interruptOnce && sink.written >= 4 * 1024 * 1024 {
+                        interruptOnce = false
+                        disconnect()
+                        return
+                    }
+                #endif
+                // At most one outstanding block. Leave airtime for input packets.
+                let delay = ProcessInfo.processInfo.systemUptime < inputBusyUntil ? 35 : 3
+                queue.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self] in self?.pull() }
+            }
+        case .unavailable(let id):
+            if sink?.offer.id == id { sink = nil; note("源文件已更改或失效，请重新复制") }
+        case .complete(let id):
+            if source?.offer.id == id { source = nil; note("对端已接收") }
+        }
+    }
+
     private func poll() {
         let version = board.changeCount
         guard !sending, version != seen else { return }
-        seen = version
+        source = nil
+        sink = nil
+        // Finder can clear the pasteboard and publish file URLs later without
+        // another changeCount increment. Never consume that empty intermediate state.
+        let attempts = pendingCopy?.version == version ? (pendingCopy?.attempts ?? 0) : 0
+        pendingCopy = (version, attempts + 1)
         do {
-            guard let clip = try Clip.read(board) else { note("已跳过敏感或不支持的内容"); return }
+            if board.types?.contains(.fileURL) == true {
+                let files = try FileSource(board, version: version)
+                if files.total > FileOffer.automatic {
+                    guard board.changeCount == version else { return }
+                    seen = version
+                    pendingCopy = nil
+                    source = files
+                    transmit(.offer(files.offer))
+                    note("已发送清单，等待对端粘贴")
+                    return
+                }
+            }
+            guard let clip = try Clip.read(board) else {
+                guard attempts >= 6 else { return }
+                seen = version
+                note("已跳过敏感或不支持的内容")
+                return
+            }
+            seen = version
+            pendingCopy = nil
             let encoder = PropertyListEncoder()
             encoder.outputFormat = .binary
             let data = try encoder.encode(clip)
             guard data.count <= Self.maxFrame else { throw Clip.Failure.tooLarge }
             guard let c = connection, version == board.changeCount else { return }
-            sending = true
+            sendingVersion = version
+            lastProgress = Date()
+            #if TESTING
+                if stallNextFile && !clip.files.isEmpty {
+                    stallNextFile = false
+                    lastProgress = Date.distantPast
+                    return
+                }
+            #endif
             note("正在发送…")
+            // One complete frame per send, so stream control messages cannot
+            // appear between a clipboard header and its body.
             var length = UInt32(data.count).bigEndian
-            let header = withUnsafeBytes(of: &length) { Data($0) }
-            c.send(content: header, completion: .contentProcessed { [weak self] error in
+            var frame = withUnsafeBytes(of: &length) { Data($0) }
+            frame.append(data)
+            c.send(content: frame, completion: .contentProcessed { [weak self] error in
                 guard let self, self.connection === c else { return }
-                if error != nil { self.disconnect() } else { self.send(data, 0, c) }
+                if error != nil { self.disconnect() }
+                else { self.sendingVersion = nil; self.note("已发送") }
             })
-        } catch Clip.Failure.tooLarge { note("超过 64 MB 或项目数量限制") }
-        catch { note("无法读取，检查权限或符号链接") }
-    }
-    private func send(_ data: Data, _ start: Int, _ c: NWConnection) {
-        let end = min(data.count, start + 128 * 1024)
-        c.send(content: data.subdata(in: start..<end), completion: .contentProcessed { [weak self] error in
-            guard let self, self.connection === c else { return }
-            if error != nil { self.disconnect() }
-            else if end < data.count { self.send(data, end, c) }
-            else { self.sending = false; self.note("已发送") }
-        })
+        } catch Clip.Failure.tooLarge { seen = version; note("超过非文件内容大小或目录层级、项目数量限制") }
+        catch {
+            guard attempts >= 3 else { return }
+            seen = version
+            note("无法读取，检查权限或符号链接")
+        }
     }
     private func receive(_ c: NWConnection) {
         c.receive(minimumIncompleteLength: 4, maximumLength: 4) { [weak self] header, _, _, _ in
@@ -277,25 +467,57 @@ final class ClipboardBridge {
             let size = header.reduce(0) { $0 * 256 + Int($1) }
             guard size > 0, size <= Self.maxFrame else { self.disconnect(); return }
             let version = self.board.changeCount
-            self.note("正在接收…")
-            c.receive(minimumIncompleteLength: size, maximumLength: size) { [weak self] data, _, _, _ in
-                guard let self, self.connection === c else { return }
-                guard let data, data.count == size else { self.disconnect(); return }
-                let folder = self.cache.appendingPathComponent(UUID().uuidString)
-                do {
-                    let clip = try PropertyListDecoder().decode(Clip.self, from: data)
-                    let items = try clip.prepare(in: folder)
-                    guard version == self.seen, self.board.changeCount == version else { throw Clip.Failure.invalid }
-                    self.board.prepareForNewContents(with: .currentHostOnly)
-                    guard self.board.writeObjects(items) else { throw Clip.Failure.invalid }
-                    self.seen = self.board.changeCount
-                    self.note("已接收，可以粘贴")
-                } catch {
-                    try? FileManager.default.removeItem(at: folder)
-                    self.note("未接收，剪贴板已变更或格式不支持")
+            if size > FileOffer.block * 2 { self.note("正在接收…") }
+            self.lastRead = Date()
+            self.lastPercent = -1
+            self.payload = Data()
+            self.payload.reserveCapacity(size)
+            self.readPayload(c, size, version)
+        }
+    }
+
+    // Drain TLS records as they arrive, even if the peer stalls mid-frame.
+    private func readPayload(_ c: NWConnection, _ size: Int, _ version: Int) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: min(128 * 1024, size - payload.count)) {
+            [weak self] chunk, _, _, _ in
+            guard let self, self.connection === c else { return }
+            guard let chunk, !chunk.isEmpty else { self.disconnect(); return }
+            self.payload.append(chunk)
+            if self.payload.count < size {
+                self.lastRead = Date()
+                let pct = self.payload.count * 100 / size
+                if size > FileOffer.block * 2 && pct != self.lastPercent {
+                    self.lastPercent = pct
+                    self.note("正在接收 · \(pct)%")
                 }
-                self.receive(c)
+                self.readPayload(c, size, version)
+                return
             }
+            self.lastRead = nil
+            let data = self.payload
+            self.payload = Data()
+            let folder = self.cache.appendingPathComponent(UUID().uuidString)
+            do {
+                if let message = try? PropertyListDecoder().decode(StreamMessage.self, from: data) {
+                    try self.handle(message, version)
+                    self.receive(c)
+                    return
+                }
+                let clip = try PropertyListDecoder().decode(Clip.self, from: data)
+                let items = try clip.prepare(in: folder)
+                guard version == self.seen, self.board.changeCount == version else { throw Clip.Failure.invalid }
+                self.board.prepareForNewContents(with: .currentHostOnly)
+                guard self.board.writeObjects(items) else { throw Clip.Failure.invalid }
+                self.source = nil
+                self.sink = nil
+                self.seen = self.board.changeCount
+                self.note("已接收，可以粘贴")
+            } catch {
+                self.sink = nil
+                try? FileManager.default.removeItem(at: folder)
+                self.note("未接收，剪贴板已变更或格式不支持")
+            }
+            self.receive(c)
         }
     }
 }
